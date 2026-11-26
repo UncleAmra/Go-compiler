@@ -1,15 +1,15 @@
 # Mini Go Compiler (`minigo`)
 
 ## Project Overview & Features
-`minigo` is a educational purpose mini version of Go language compiler. It's a statically typed subset of the Go programming language that compiles directly to it's native x86-64 asssembly and links it to the GCC for the native binary machine codes. (for my final project)
+`minigo` is an educational mini compiler for the Go language. It's a statically typed subset of the Go programming language that compiles directly to native x86-64 assembly and uses GCC to assemble and link it into a native binary. (for my final project)
  The complete pipeline process is: **Lexer & Parser -> AST -> TAC -> CFG -> SSA -> Optimizations (O1) -> x86-64 Assembly -> GCC Bridge**
 
- After all the process is done and the native x86-64 assembler is generated. Because the sheer large scale and complexity of lowest level of optimization of the final compilation. I plugged GCC to get the native machine code. Avoiding the final optimization.
+ After all the process is done and the native x86-64 assembler is generated. Because of the sheer scale and complexity of lowest level of optimization of the final compilation. I plugged GCC to get the native machine code. Avoiding the final optimization.
 
- Despite I let GCC do the rest, my `minigo` follows almost every steps and optimization of a modern GO compiler in a simpler version.(lexer, parser, syntax tree, SSA etc).
+ Despite I let GCC do the rest, my `minigo` follows almost every steps and optimization of a modern Go compiler in a simpler version.(lexer, parser, syntax tree, SSA etc).
 
 ## How to build:
-First make your file. these will print every step output. It must directly print it on your terminal if you run the commands.
+First build the project. These commands print every step output. It must directly print it on your terminal if you run the commands.
 ```
 mingw32-make
 .\build\minigo.exe -dump-tac examples/02_arithmetic.go

@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 def run_tests():
-    compiler = os.path.join("build", "minigo.exe")
+    compiler = os.path.abspath(os.path.join("build", "minigo.exe"))
     if not os.path.exists(compiler):
         print(f"Error: {compiler} not found. Please build the project first.")
         sys.exit(1)
@@ -15,6 +15,7 @@ def run_tests():
         ("02_arithmetic.go", 53, "53\n27\n15\n"),
         ("03_control_flow.go", 45, "1\n45\n"),
         ("04_functions.go", 42, "42\n"),
+        ("06_recursion.go", 55, "55\n"),
     ]
 
     passed = 0
@@ -38,7 +39,7 @@ def run_tests():
             continue
 
         # 2. Run
-        run_res = subprocess.run([bin_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        run_res = subprocess.run([os.path.abspath(bin_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if run_res.returncode != expected_code:
             print(f"FAILED (Exit code mismatch: expected {expected_code}, got {run_res.returncode})")
             continue
