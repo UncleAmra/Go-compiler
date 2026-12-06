@@ -52,8 +52,9 @@ $(BUILD_DIR)/main.o: src/main.cpp | $(BUILD_DIR)
 $(TEST_LEXER): $(C_OBJS) tests/test_lexer.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $^ -o $@
 
-test: $(TEST_LEXER)
+test: $(TARGET) $(TEST_LEXER)
 	./$(TEST_LEXER)
+	python tests/test_runner.py
 
 clean:
 	$(RM)
