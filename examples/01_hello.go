@@ -1,9 +1,8 @@
 package main
 
-func main() int {
-    println(42)
-    println(52)
-    println(32)
-    println(22)
-    return 0
+import "fmt"
+
+func main() {
+	fmt.Println("Hello, world!")
+	fmt.Println("The answer is", 42)
 }

@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>minigo: a Mini Go compiler for x86-64</title>
+<style>
+  @page { size: A4; margin: 18mm 18mm 18mm 18mm; }
+  body { font-family: "Cambria", "Georgia", serif; font-size: 10.5pt; line-height: 1.4; color: #111; }
+  h1 { font-size: 18pt; margin: 0 0 2pt 0; }
+  .sub { color: #444; margin-bottom: 14pt; }
+  h2 { font-size: 13pt; margin: 16pt 0 5pt 0; border-bottom: 1px solid #999; padding-bottom: 2pt; }
+  h3 { font-size: 11pt; margin: 10pt 0 3pt 0; }
+  p { margin: 4pt 0; text-align: justify; }
+  code, pre { font-family: "Consolas", "Courier New", monospace; font-size: 8.6pt; }
+  pre { background: #f4f4f4; border: 1px solid #ddd; padding: 5pt 7pt; margin: 5pt 0; white-space: pre; break-inside: avoid; }
+  table { border-collapse: collapse; margin: 5pt 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #bbb; padding: 2pt 6pt; text-align: left; vertical-align: top; }
+  th { background: #eee; }
+  .two { display: flex; gap: 8pt; }
+  .two > div { flex: 1; min-width: 0; }
+  ul { margin: 3pt 0 3pt 16pt; padding: 0; }
+  li { margin: 1pt 0; }
+  .pb { break-before: page; }
+</style>
+</head>
+<body>
+
+<h1>minigo: a Mini Go compiler for x86-64</h1>
+<div class="sub">Compilation course final project &middot; project report</div>
+
+<h2>1. Overview</h2>
+<p><code>minigo</code> compiles a subset of Go ("Mini Go") into x86-64 assembly and links it into a
+native executable with GCC. It is about 6,700 lines of C and C++ with no dependencies besides a C/C++
+compiler. Every valid Mini Go program is also a valid Go program and prints the same output; the exact
+language is defined in <code>docs/MINI_GO_SPEC.md</code>.</p>
+
+<pre> .go ─► lexer ─► parser ─► type checker ─► TAC ─► CFG ─► SSA ─► optimizer ─► x86-64 asm ─► gcc ─► .exe
+        tokens    AST       typed AST              blocks  phi     (-O1)</pre>
+
+<p><b>Supported:</b> <code>int</code> (64-bit), <code>bool</code>, <code>string</code>, pointers,
+named structs (nested, recursive through pointers); global and local <code>var</code>/<code>const</code>,
+<code>:=</code>, multiple assignment, <code>+= -= *= /= %=</code>, <code>++ --</code>; <code>if/else</code>
+with init statement, the three <code>for</code> forms, <code>break</code>/<code>continue</code>;
+functions with any number of parameters, recursion; all integer, comparison, logical (short-circuit)
+and bit operators; <code>new(T)</code>, <code>&amp;x</code>, <code>*p</code>, <code>p.f</code>;
+string concatenation, comparison and <code>len</code>; <code>fmt.Print/Println</code>,
+<code>print/println</code>, <code>os.Exit</code>. Run-time errors (division by zero, nil dereference,
+negative shift) panic like Go, with exit status 2.</p>
+
+<p><b>Not supported:</b> arrays, slices, maps, methods, interfaces, closures, multiple return values,
+<code>switch</code>, <code>range</code>, <code>defer</code>, goroutines, composite literals.</p>
+
+<h2>2. Building and using it</h2>
+<p>Requirements: <code>gcc</code>, <code>g++</code>, <code>make</code>, and Python 3 for the test runner.
+On Windows this means MSYS2 MinGW-w64 (use <code>mingw32-make</code>); on Linux, plain <code>make</code>.</p>
+<pre>mingw32-make                                   # builds build/minigo.exe
+mingw32-make test                              # lexer unit tests + integration tests
+.\build\minigo.exe examples\08_primes.go -o primes.exe
+.\primes.exe</pre>
+
+<table>
+<tr><th>option</th><th>effect</th></tr>
+<tr><td><code>-o FILE</code></td><td>output executable (or assembly with <code>-S</code>); default <code>a.exe</code> / <code>a.out</code></td></tr>
+<tr><td><code>-S</code></td><td>write assembly, do not link</td></tr>
+<tr><td><code>-O0</code> / <code>-O1</code></td><td>no optimization (default) / SSA optimizer</td></tr>
+<tr><td><code>--parse-only</code>, <code>--type-only</code></td><td>stop after parsing / after type checking</td></tr>
+<tr><td><code>-dump-tokens -dump-ast -dump-tac -dump-cfg -dump-ssa</code></td><td>print one intermediate stage</td></tr>
+<tr><td><code>-target windows|linux</code></td><td>calling convention of the output (default: host)</td></tr>
+</table>
+<p>Exit status: 0 success, 1 error in the source program, 2 internal error or failure of gcc.
+Errors use the form <code>file:line:col: error: message</code>, with Go's wording, e.g.
+<code>undefined.go:7:14: error: undefined: y</code>.</p>
+
+<h2>3. How it works, on one example</h2>
+<p>All excerpts below are real output of the compiler for this program, which prints <code>861</code>:</p>
+<pre>package main
+
+import "fmt"
+
+func sum(n int) int {
+	s := 0
+	for i := 0; i &lt; n; i++ {
+		s += i
+	}
+	return s
+}
+
+func main() {
+	x := 2 * 21
+	if x &gt; 40 {
+		fmt.Println(sum(x))
+	}
+}</pre>
+
+<h3>3.1 Lexer (<code>lexer.c</code>)</h3>
+<p>A hand-written scanner. Its one subtle part is Go's automatic semicolon insertion: at a newline,
+a <code>;</code> is emitted if the last token can end a statement (identifier, literal, <code>return</code>,
+<code>break</code>, <code>continue</code>, <code>++</code>, <code>--</code>, <code>)</code>, <code>]</code>,
+<code>}</code>). Integer literals are checked for 64-bit overflow. Excerpt of <code>-dump-tokens</code>:</p>
+<pre>[demo.go:6:2] IDENT          's'
+[demo.go:6:4] :=             ':='
+[demo.go:6:7] INT_LIT        '0'
+[demo.go:6:8] ;              (auto-inserted)
+[demo.go:7:2] for            'for'</pre>
+
+<h3>3.2 Parser (<code>parser.c</code>)</h3>
+<p>Recursive descent for declarations and statements, precedence climbing for the five levels of Go
+binary operators. <code>if init; cond {...}</code> is rewritten as <code>{ init; if cond {...} }</code> so
+that later stages need no special scope rule. The parser stops at the first syntax error
+(<code>syntax error: unexpected X, expected Y</code>). Excerpt of <code>-dump-ast</code>:</p>
+<pre>  Func sum(n int) int
+    Block
+      ShortVarDecl s
+        Int 0
+      For
+        init:  ShortVarDecl i / Int 0
+        cond:  Binary &lt; / Ident i / Ident n
+        post:  IncDec ++ / Ident i
+        Block
+          Assign +=
+            Ident s
+            Ident i</pre>
+
+<h3>3.3 Type checker (<code>typecheck.c</code>)</h3>
+<p>Works in passes over the package: imports, type names, struct layouts (field offsets and sizes;
+a struct containing itself by value is rejected), function signatures, globals, then function bodies.
+Scopes are a chain: universe (<code>true false nil print println len</code>) &rarr; package &rarr;
+function &rarr; blocks. The checker annotates the AST in place: each expression gets its type, each
+identifier its <code>Symbol</code>, each field access its offset, each call its kind (user function,
+<code>fmt.Println</code>, <code>len</code>, ...). It enforces Go's static rules: exact type equality,
+unused variables and imports, <code>:=</code> with no new variable, missing return (terminating statement
+analysis), <code>break</code> outside a loop, constant division by zero. Constants are evaluated at
+compile time. All errors are collected and printed sorted by position; an ill-typed expression gets no
+type, which suppresses cascading errors. Two facts are recorded for the back end: whether a variable's
+address is taken, and the constant values.</p>
+
+<h3>3.4 Three-address code (<code>tac.cpp</code>)</h3>
+<p>The typed AST is lowered to TAC: one operation per instruction, temporaries <code>tN</code>, labels and
+conditional jumps. <code>&amp;&amp;</code>/<code>||</code> become branches, a <code>for</code> becomes
+cond/body/post/end labels, a print becomes one runtime call per operand.</p>
+<div class="two">
+<div><pre>func sum(n):
+    param n
+    s = 0
+    i = 0
+L_for_cond_0:
+    t0 = i &lt; n
+    ifz t0 goto L_for_end_2
+    t1 = s + i
+    s = t1
+L_for_post_1:
+    t2 = i + 1
+    i = t2
+    jmp L_for_cond_0
+L_for_end_2:
+    ret s</pre></div>
+<div><pre>func main():
+    t0 = 2 * 21
+    x = t0
+    t1 = x &gt; 40
+    ifz t1 goto L_else_0
+    t2 = call sum(x)
+    print.int t2
+    print.string &amp;.LS0
+    jmp L_endif_1
+L_else_0:
+L_endif_1:
+    ret</pre></div>
+</div>
+<p>The memory model is decided here:</p>
+<table>
+<tr><th>variable</th><th>where it lives</th></tr>
+<tr><td>scalar local, address never taken</td><td>an IR variable (later an SSA value)</td></tr>
+<tr><td>scalar local whose address is taken (<code>&amp;x</code>)</td><td>a heap cell; accesses become <code>load</code>/<code>store</code></td></tr>
+<tr><td>struct (local, parameter, temporary)</td><td>a heap block; the IR value is its address</td></tr>
+<tr><td>global</td><td>a label in <code>.bss</code></td></tr>
+</table>
+<p>Structs keep Go's value semantics: they are copied (<code>memcpy</code>) on assignment, declaration,
+argument passing and return. A multiple assignment <code>a, b = b, a</code> evaluates every right-hand side
+into a temporary first.</p>
+
+<h3>3.5 Control-flow graph (<code>cfg.cpp</code>)</h3>
+<p>TAC is cut into basic blocks at labels and after jumps; fall-throughs become explicit jumps and
+unreachable blocks are dropped. Dominators are computed with the iterative data-flow algorithm, and
+dominance frontiers with the Cooper-Harvey-Kennedy method. For <code>sum</code>, the loop header B1
+is in its own frontier and in the frontier of the loop body, which is where phis will go:</p>
+<pre>  B1:
+    [preds: B0 B3 | succs: B4 B2 | idom: B0 | DF: {B1}]
+    t0 = i &lt; n
+    ifz t0 goto B4
+  B2:
+    [preds: B1 | succs: B3 | idom: B1 | DF: {B1}]
+  B3:
+    [preds: B2 | succs: B1 | idom: B2 | DF: {B1}]</pre>
+
+<h3>3.6 SSA (<code>ssa.cpp</code>)</h3>
+<p>Phi functions are placed at the iterated dominance frontier of each variable defined in more than
+one block (semi-pruned SSA), then variables are renamed by a walk of the dominator tree with one
+version stack per variable (Cytron et al., 1991):</p>
+<pre>  B1:
+    i_1 = phi([B0: i_0], [B3: i_2])
+    s_1 = phi([B0: s_0], [B3: s_2])
+    t0_0 = i_1 &lt; n_0
+    ifz t0_0 goto B4
+  B2:
+    t1_0 = s_1 + i_1
+    s_2 = t1_0
+  B3:
+    t2_0 = i_1 + 1
+    i_2 = t2_0</pre>
+
+<h3>3.7 Optimizer (<code>opt.cpp</code>, <code>-O1</code>)</h3>
+<p>Four passes repeat until nothing changes: constant propagation and folding (with Go's wrapping
+arithmetic, and never folding an operation that must panic at run time); copy propagation; branch folding
+and CFG cleanup (unreachable blocks deleted, their phi inputs removed); dead code elimination by
+mark-and-sweep from side-effecting instructions. On <code>main</code>, <code>x</code> becomes the constant
+42, <code>42 &gt; 40</code> folds to true, the branch and the empty else block disappear:</p>
+<div class="two">
+<div><pre>func main():
+  B0:
+    jmp B1
+  B1:
+    t2_0 = call sum(42)
+    print.int t2_0
+    print.string &amp;.LS0
+    jmp B3
+  B3:
+    ret</pre></div>
+<div><pre>constants folded:            2
+copies propagated:           2
+branches folded:             1
+unreachable blocks removed:  1
+dead instructions removed:   5
+phi nodes removed:           0</pre></div>
+</div>
+<p>In <code>sum</code>, copy propagation removes <code>s_2 = t1_0</code> and <code>i_2 = t2_0</code>; the phis now
+read <code>t1_0</code> and <code>t2_0</code> directly.</p>
+
+<h3>3.8 Out of SSA and code generation (<code>codegen_ssa.cpp</code>)</h3>
+<p>Each phi becomes copies at the end of its predecessor blocks. Two classical bugs are avoided:
+the <i>lost-copy</i> problem, by splitting critical edges (an edge from a block with several successors to
+a block with several predecessors gets its own block), and the <i>swap</i> problem, by performing the copies
+of one edge as a parallel copy, using temporaries only when a destination is also a source. Both only show
+up after copy propagation, e.g. when swapping two variables inside a loop; there is a test for it.</p>
+<p>Every SSA value gets an 8-byte stack slot under <code>%rbp</code>; each instruction loads its operands
+into <code>%rax</code>/<code>%rcx</code>, computes, and stores the result. There is no register
+allocator. The loop of <code>sum</code> at <code>-O1</code> (the end of B3 is the phi copies):</p>
+<pre>.Lmg_sum_B1:
+    movq -16(%rbp), %rax	# i_1
+    movq -24(%rbp), %rcx	# n_0
+    cmpq %rcx, %rax
+    setl %al
+    movzbq %al, %rax
+    movq %rax, -48(%rbp)	# t0_0
+    movq -48(%rbp), %rax	# t0_0
+    testq %rax, %rax
+    je .Lmg_sum_B4
+.Lmg_sum_B2:
+    movq -40(%rbp), %rax	# s_1
+    movq -16(%rbp), %rcx	# i_1
+    addq %rcx, %rax
+    movq %rax, -56(%rbp)	# t1_0
+.Lmg_sum_B3:
+    movq -16(%rbp), %rax	# i_1
+    addq $1, %rax
+    movq %rax, -64(%rbp)	# t2_0
+    movq -64(%rbp), %rax	# t2_0
+    movq %rax, -16(%rbp)	# i_1
+    movq -56(%rbp), %rax	# t1_0
+    movq %rax, -40(%rbp)	# s_1
+    jmp .Lmg_sum_B1</pre>
+<p>The redundant reloads (store a slot, then load it back) are the price of having no register allocator.</p>
+<p>Both x86-64 calling conventions are implemented:</p>
+<table>
+<tr><th></th><th>Windows x64</th><th>System V (Linux)</th></tr>
+<tr><td>integer arguments</td><td><code>rcx rdx r8 r9</code>, then stack after 32 bytes of shadow space</td><td><code>rdi rsi rdx rcx r8 r9</code>, then stack</td></tr>
+<tr><td>result</td><td><code>rax</code></td><td><code>rax</code></td></tr>
+<tr><td>stack</td><td colspan="2">16-byte aligned at every call; the frame reserves the outgoing argument area</td></tr>
+</table>
+<p>Run-time checks are inline: a nil test before every memory access, tests for zero and for
+<code>MinInt / -1</code> before <code>idiv</code> (Go defines that result; the CPU would trap), and range tests on shift
+counts (shifting by 64 or more gives 0 in Go, while the CPU masks the count). User functions are renamed
+<code>mg_&lt;name&gt;</code> so they cannot clash with the C library, and a C <code>main</code> calls
+<code>mg_main</code>.</p>
+<p><b>Runtime.</b> A small runtime written in assembly is appended to every output, so the <code>.s</code>
+file needs only the C library: printing of each kind of value, <code>minigo_alloc</code> (zeroed memory
+through <code>calloc</code>), string concatenation, comparison and length, <code>minigo_panic</code>
+(flushes stdout, writes the message to stderr, exits with 2) and <code>minigo_exit</code>. Memory is never
+freed.</p>
+
+<h2>4. Testing</h2>
+<p><code>make test</code> runs:</p>
+<ul>
+<li><code>tests/test_lexer.c</code>: unit tests of tokens, literals and semicolon insertion.</li>
+<li>21 run tests (<code>examples/</code> and <code>tests/run/</code>): each program is compiled at
+<code>-O0</code> and at <code>-O1</code>, both executables are run, and stdout and exit status must equal the
+expected <code>.out</code> file. They cover scopes and shadowing, short-circuit evaluation, parallel assignment,
+struct value semantics, escaping variables, functions with 8 arguments (stack arguments), integer edge cases,
+print formats, constants and globals, loops that need phi copies, and programs that must panic or call
+<code>os.Exit</code>.</li>
+<li>31 error tests (<code>tests/errors/</code>): each file states on its first line the line and message of
+the error it must produce, covering syntax, name, type and Go static-rule errors.</li>
+<li>64 dump tests: every dump option on every example must succeed.</li>
+</ul>
+<p>The expected outputs were checked by hand, since no Go toolchain was available. In addition, a one-off
+differential test generated 20 random programs of 150 integer expressions each and compared the compiled
+output (at both levels) with a Python model of Go's 64-bit arithmetic: no mismatch.</p>
+<p>Current result: all lexer tests pass; run 21/21, errors 31/31, dumps 64/64.</p>
+
+<h2>5. Limitations and possible extensions</h2>
+<ul>
+<li>The language subset: no arrays/slices, maps, methods, interfaces, closures, multiple return values,
+<code>switch</code> or <code>range</code>. Multiple return values and <code>switch</code> would fit the
+existing design with little change; slices need a run-time bounds check and a three-word value.</li>
+<li>Code quality: every value lives on the stack. A linear-scan register allocator on the SSA form is the
+natural next step.</li>
+<li>The Linux (System V) back end produces assembly that assembles with <code>as</code>, and its argument
+passing was reviewed by hand, but it was not executed on a Linux machine.</li>
+<li><code>print</code>/<code>println</code> write to stdout (Go writes them to stderr); there is no garbage
+collector; global initializers run in declaration order rather than dependency order.</li>
+</ul>
+
+</body>
+</html>

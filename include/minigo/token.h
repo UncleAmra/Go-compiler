@@ -57,6 +57,9 @@ typedef enum {
     TOKEN_ASSIGN,        /* = */
     TOKEN_PLUS_ASSIGN,   /* += */
     TOKEN_MINUS_ASSIGN,  /* -= */
+    TOKEN_STAR_ASSIGN,   /* *= */
+    TOKEN_SLASH_ASSIGN,  /* /= */
+    TOKEN_PERCENT_ASSIGN,/* %= */
     TOKEN_INC,           /* ++ */
     TOKEN_DEC,           /* -- */
 

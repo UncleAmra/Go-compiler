@@ -45,6 +45,8 @@ struct SSAFunc {
 
 struct SSAProgram {
     std::vector<SSAFunc> funcs;
+    std::vector<TACString> strings;
+    std::vector<TACGlobal> globals;
 
     std::string to_string() const;
     void dump(std::ostream &os) const;

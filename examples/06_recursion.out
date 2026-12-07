@@ -1,0 +1,7 @@
+0 1 1 2 3 5 8 13 21 34 55 
+ackermann(2, 3) = 9
+move disk 3 from A to C
+move disk 3 from C to B
+move disk 3 from B to A
+move disk 3 from A to C
+hanoi(5): 31 moves

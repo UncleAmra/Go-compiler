@@ -11,10 +11,18 @@ struct OptimizationStats {
     int instructions_eliminated = 0;
     int branches_folded = 0;
     int phi_nodes_eliminated = 0;
+    int blocks_removed = 0;
+    int copies_propagated = 0;
 };
 
 /* Performs Constant Folding and Propagation on an SSA function */
 bool pass_constant_folding(SSAFunc &func, OptimizationStats &stats);
+
+/* Replaces uses of copied SSA names by their source */
+bool pass_copy_propagation(SSAFunc &func, OptimizationStats &stats);
+
+/* Removes unreachable blocks and the phi inputs of deleted edges */
+bool pass_simplify_cfg(SSAFunc &func, OptimizationStats &stats);
 
 /* Performs Dead Code Elimination (DCE) on an SSA function */
 bool pass_dead_code_elimination(SSAFunc &func, OptimizationStats &stats);

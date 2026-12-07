@@ -56,6 +56,10 @@ void report_error(SourcePos pos, const char *fmt, ...);
 void report_warning(SourcePos pos, const char *fmt, ...);
 extern int g_error_count;
 
+/* Buffer diagnostics and print them sorted by source position on diag_flush(). */
+void diag_begin_buffering(void);
+void diag_flush(void);
+
 #ifdef __cplusplus
 }
 #endif

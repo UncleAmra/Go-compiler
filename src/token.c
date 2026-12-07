@@ -46,6 +46,9 @@ const char *token_type_name(TokenType type) {
         case TOKEN_ASSIGN:        return "=";
         case TOKEN_PLUS_ASSIGN:   return "+=";
         case TOKEN_MINUS_ASSIGN:  return "-=";
+        case TOKEN_STAR_ASSIGN:   return "*=";
+        case TOKEN_SLASH_ASSIGN:  return "/=";
+        case TOKEN_PERCENT_ASSIGN: return "%=";
         case TOKEN_INC:           return "++";
         case TOKEN_DEC:           return "--";
 

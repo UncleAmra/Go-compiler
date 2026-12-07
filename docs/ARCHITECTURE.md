@@ -1,78 +1,112 @@
-# Mini Go Compiler Architecture
+# minigo internals
 
-This document explains the internal design, algorithms, and data structures of the Mini Go Compiler (`minigo`).
-
----
-
-## 1. High-Level Compiler Pipeline
-
-```mermaid
-flowchart LR
-    A["Source Code (.go)"] --> B["Lexer + ASI"]
-    B -->|Token Stream| C["Recursive Descent Parser"]
-    C -->|Abstract Syntax Tree| D["Type Checker & Symbol Table"]
-    D -->|Decorated AST| E["x86-64 Code Generator"]
-    E -->|Assembly (.s)| F["Assembler & Linker (gcc/as)"]
-    F --> G["Executable (.exe / ELF)"]
+```
+ .go ─► Lexer ─► Parser ─► Type checker ─► TAC lowering ─► CFG ─► SSA ─► Optimizer ─► Code gen ─► gcc
+        tokens    AST       typed AST        TAC            blocks  phi    (-O1)        .s file    .exe
 ```
 
----
+Each stage has a dump option (`-dump-tokens`, `-dump-ast`, `-dump-tac`, `-dump-cfg`,
+`-dump-ssa`, `-S`), so the output of every stage can be inspected separately.
 
-## 2. Component Breakdown
+## Front end (C)
 
-### 2.1 Memory Management: The Dynamic Arena Allocator
-- Compilers construct thousands of small objects: tokens, identifiers, AST expressions, type structures, and symbol entries.
-- Individual calls to `malloc()` and `free()` cause fragmentation, pointer tracking complexity, and memory leak hazards.
-- **Solution:** `minigo` implements a **Dynamic Arena Allocator** (`Arena` in `include/minigo/common.h`):
-  - Allocates memory in large contiguous chunks (default 64 KB).
-  - Allocation is a fast pointer bump: `O(1)`.
-  - Releasing compiler state takes a single sweep: `arena_free_all(&arena)`.
+**Memory.** All AST nodes, types and symbols are allocated in an arena (`common.c`) and freed
+together at the end.
 
-### 2.2 Lexer & Automatic Semicolon Insertion (ASI)
-- Source file is scanned character-by-character via `lexer_next_token()`.
-- Identifiers, integer literals (decimal and hexadecimal `0x`), strings, and operators are recognized.
-- **Go ASI Implementation:** When encountering a newline `\n`, if the preceding token was an identifier, literal, `return`, `break`, `continue`, `++`, `--`, or closing delimiter (`)`, `]`, `}`), a synthetic semicolon token (`TOKEN_SEMICOLON`) is emitted before advancing.
+**Lexer** (`lexer.c`). A hand-written scanner. It implements Go's automatic semicolon insertion:
+on a newline, a `;` token is produced if the previous token can end a statement. Integer
+literals are checked for overflow.
 
-### 2.3 Parsing: Precedence Climbing
-- Expressions are parsed using **Precedence Climbing** (an efficient form of Pratt parsing):
-  - Operator precedence levels (1 to 5) determine binding power.
-  - Multiplicative operators (`*`, `/`, `%`) bind tighter than additive (`+`, `-`), which bind tighter than comparisons (`<`, `==`), which bind tighter than boolean connectives (`&&`, `||`).
-- Declarations and statements use recursive descent with standard predictive lookahead (`p->current` and `p->peek`).
+**Parser** (`parser.c`). Recursive descent for declarations and statements, and precedence
+climbing for binary operators (five levels, as in Go). Some constructs are rewritten in the
+parser: `if init; cond {}` becomes `{ init; if cond {} }`, so the scope of `init` is correct
+without any special case later. The parser reports the first syntax error and stops.
 
-### 2.4 Semantic Analysis & Type Checking
-- Manages an environment stack of `Scope` objects:
-  - **Global Scope:** Holds top-level functions, global variables, and built-in signatures (`println`, `print`).
-  - **Local Scopes:** Pushed on entering function bodies and compound `{ ... }` blocks; popped on exit.
-- Performs:
-  - Scope resolution: Ensuring variables are defined before access.
-  - Type inference: Determining types for short variable declarations (`x := 10`).
-  - Type checking: Validating operands for arithmetic and relational operations.
+**Type checker** (`typecheck.c`). It works in passes over the package: type names, then struct
+layouts (field offsets, sizes, rejection of recursive value types), then function signatures,
+then globals, then function bodies. Scopes are a linked list of symbol tables: universe (`true`,
+`false`, `nil`, `print`, `println`, `len`), package, function, and blocks. The checker annotates
+the AST in place. It sets each expression's type, links each identifier to its `Symbol`, resolves
+each field access to a field and offset, and classifies each call (user function, `fmt.Println`,
+...). It also records two facts that the back end needs:
 
-### 2.5 Code Generation: x86-64 Machine Target
-- Emits GNU Assembler (GAS) formatted x86-64 assembly.
-- **Stack-Frame Layout:**
-  ```text
-  High Address
-  |-----------------------------------|
-  |  Caller Return Address            |
-  |-----------------------------------|
-  |  Saved %rbp (Base Pointer)        | <- %rbp points here
-  |-----------------------------------|
-  |  Local Variable 1  (-8(%rbp))     |
-  |  Local Variable 2  (-16(%rbp))    |
-  |  Local Variable 3  (-24(%rbp))    |
-  |  ...                              |
-  |  Shadow Space / Alignment Space   | <- %rsp points here
-  Low Address
-  ```
-- **Calling Conventions:**
-  - **Windows x64 ABI:** First 4 integer parameters in `%rcx`, `%rdx`, `%r8`, `%r9`, with 32 bytes of shadow space allocated before `call`.
-  - **System V AMD64 ABI (Linux / macOS):** First 6 integer parameters in `%rdi`, `%rsi`, `%rdx`, `%rcx`, `%r8`, `%r9`.
-  - Return values are passed in `%rax`.
+- `Symbol.address_taken`, set when `&x` appears. The variable must then live in memory.
+- the values of constants, evaluated at compile time.
 
----
+All errors are reported; an expression with an error gets type `NULL`, which suppresses errors
+that would only be consequences of the first one. Errors are printed sorted by position.
 
-## 3. Extending with C++ or Verification
+## Middle end (C++)
 
-- **C++ Interoperability:** Because all header files in `include/minigo/` use clean C function signatures and standard types, you can link C++ source files (`.cpp`) seamlessly by enclosing `#include "minigo/..."` within `extern "C" { ... }`.
-- **Formal Verification:** The AST and parser output can be translated or mirrored into formal definitions in Rocq (Coq) or Lean 4 to prove semantic equivalence.
+**TAC** (`tac.cpp`). Three-address code with integer temporaries. Every value is 64 bits wide.
+The interesting part is the memory model:
+
+| variable | storage | access |
+|---|---|---|
+| scalar local, address never taken | IR variable (becomes an SSA value) | direct |
+| scalar local whose address is taken | heap cell (`alloc 8`) | `load` / `store` |
+| struct (local, parameter, temporary) | heap block; the IR value is its address | `load`/`store` at field offsets |
+| global | `.bss` label | `load`/`store` through the label |
+
+Structs have value semantics. A struct is copied (`memcpy`) when it is assigned, declared,
+passed as an argument and returned, so the callee can never change the caller's struct. `&&`
+and `||` are lowered to branches (short-circuit). A multiple assignment first evaluates every
+right-hand side into a temporary. String operations become calls to the runtime.
+
+**CFG** (`cfg.cpp`). The code is split into basic blocks at labels and after jumps, every
+fall-through becomes an explicit jump, and unreachable blocks are dropped. Dominators are
+computed with the iterative data-flow algorithm. The immediate dominator is the strict dominator
+with the largest dominator set, and dominance frontiers are computed with the Cooper-Harvey-Kennedy
+"runner" method.
+
+**SSA** (`ssa.cpp`). Phi functions are placed at iterated dominance frontiers for every variable
+defined in more than one block (semi-pruned SSA). Variables are then renamed in a depth-first walk
+of the dominator tree with one stack of versions per variable (Cytron et al. 1991).
+
+**Optimizer** (`opt.cpp`, `-O1`). These passes run until nothing changes:
+
+1. constant propagation and folding, including phis whose inputs are all the same constant.
+   Folding uses Go's wrapping semantics and never folds an operation that must panic at run time
+   (`x/0`, negative shift).
+2. copy propagation.
+3. branch folding and CFG cleanup. A branch on a constant becomes a jump, unreachable blocks are
+   deleted, and phi inputs from deleted edges are removed.
+4. dead code elimination (mark and sweep from the instructions with side effects).
+
+The test suite runs every program at `-O0` and `-O1` and requires identical output. There was
+also a one-off differential test: 20 random programs with 150 expressions each were compared
+against a Python model of Go integer arithmetic.
+
+## Back end (C++)
+
+**Out of SSA** (`codegen_ssa.cpp`). Each phi becomes copies at the end of its predecessors.
+Two classic problems are avoided:
+
+- *lost copy*: an edge from a block with several successors (a critical edge) is split by a new
+  block, so the copies run only on that edge.
+- *swap*: the copies of one edge are done in parallel (`a,b ← b,a` through temporaries).
+
+Both matter once copy propagation has run (for example, swapping two variables inside a loop).
+
+**Code generation.** Every SSA value gets an 8-byte stack slot under `%rbp`, and every
+instruction loads its operands into `%rax`/`%rcx`, computes, and stores the result. There is no
+register allocator; correctness was preferred over speed. The frame is aligned to 16 bytes and
+reserves an area for outgoing stack arguments.
+
+| | Windows x64 | System V (Linux) |
+|---|---|---|
+| argument registers | `rcx rdx r8 r9` | `rdi rsi rdx rcx r8 r9` |
+| more arguments | on the stack after 32 bytes of shadow space | on the stack |
+| result | `rax` | `rax` |
+
+Run-time checks are emitted inline: nil test before each memory access, zero and -1 tests
+before `idiv`, and range tests on shift counts. User functions are named `mg_<name>` so they
+cannot clash with C library functions. A C `main` calls `mg_main`.
+
+**Runtime.** A small runtime written in assembly is appended to every output file, so the `.s`
+file needs nothing but the C library. It provides printing, `minigo_alloc` (calloc),
+`minigo_strcat`, `minigo_strcmp`, `minigo_strlen`, `minigo_panic` (flush stdout, message on
+stderr, exit 2) and `minigo_exit`. Memory is never freed.
+
+**Linking.** Unless `-S` is given, the driver writes the assembly next to the output file and runs
+`gcc` on it to assemble and link.

@@ -34,9 +34,7 @@ bool SSABlock::has_successor(int s) const {
 
 std::string SSABlock::to_string() const {
     std::ostringstream oss;
-    oss << "  B" << id;
-    if (!label.empty()) oss << " (" << label << ")";
-    oss << ":\n    [preds:";
+    oss << "  B" << id << ":\n    [preds:";
     for (int p : preds) oss << " B" << p;
     oss << " | succs:";
     for (int s : succs) oss << " B" << s;
@@ -67,7 +65,7 @@ const SSABlock *SSAFunc::get_block(int id) const {
 
 std::string SSAFunc::to_string() const {
     std::ostringstream oss;
-    oss << "function " << name << "(";
+    oss << "func " << name << "(";
     for (size_t i = 0; i < ssa_params.size(); ++i) {
         if (i > 0) oss << ", ";
         oss << ssa_params[i];
@@ -110,7 +108,9 @@ struct SSAGenContext {
     std::string curr_version(const std::string &var) {
         auto &st = var_stacks[var];
         if (st.empty()) {
-            return var + "_0";
+            /* Read before any definition on this path (only phi inputs whose value is
+             * never used, e.g. a variable declared inside a loop body). */
+            return var + "_undef";
         }
         return st.top();
     }
@@ -181,6 +181,8 @@ void rename_block_dfs(SSAGenContext &ctx, int block_id) {
 
 SSAProgram convert_cfg_to_ssa(const CFGProgram &cfg_prog) {
     SSAProgram ssa_prog;
+    ssa_prog.strings = cfg_prog.strings;
+    ssa_prog.globals = cfg_prog.globals;
 
     for (const auto &cfunc : cfg_prog.funcs) {
         if (cfunc.blocks.empty()) {

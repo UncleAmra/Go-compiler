@@ -2,231 +2,253 @@
 
 TypeNode *type_new_primitive(Arena *arena, TypeKind kind, const char *name) {
     TypeNode *t = (TypeNode *)arena_alloc(arena, sizeof(TypeNode));
+    memset(t, 0, sizeof(TypeNode));
     t->kind = kind;
     t->name = name ? arena_strdup(arena, name) : NULL;
-    t->base = NULL;
-    t->fields = NULL;
-    t->field_count = 0;
+    t->size = 8;
     return t;
 }
 
 TypeNode *type_new_pointer(Arena *arena, TypeNode *base) {
     TypeNode *t = (TypeNode *)arena_alloc(arena, sizeof(TypeNode));
+    memset(t, 0, sizeof(TypeNode));
     t->kind = TYPE_KIND_POINTER;
-    t->name = NULL;
     t->base = base;
-    t->fields = NULL;
-    t->field_count = 0;
+    t->size = 8;
     return t;
 }
 
-ASTExpr *expr_new_int_lit(Arena *arena, SourcePos pos, int64_t val) {
+ASTExpr *expr_new(Arena *arena, ExprKind kind, SourcePos pos) {
     ASTExpr *e = (ASTExpr *)arena_alloc(arena, sizeof(ASTExpr));
-    e->kind = EXPR_INT_LIT;
+    memset(e, 0, sizeof(ASTExpr));
+    e->kind = kind;
     e->pos = pos;
-    e->int_val = val;
-    e->inferred_type = NULL;
     return e;
 }
 
-ASTExpr *expr_new_ident(Arena *arena, SourcePos pos, const char *name) {
-    ASTExpr *e = (ASTExpr *)arena_alloc(arena, sizeof(ASTExpr));
-    e->kind = EXPR_IDENT;
-    e->pos = pos;
-    e->ident_name = arena_strdup(arena, name);
-    e->inferred_type = NULL;
-    return e;
-}
-
-ASTExpr *expr_new_binary(Arena *arena, SourcePos pos, TokenType op, ASTExpr *left, ASTExpr *right) {
-    ASTExpr *e = (ASTExpr *)arena_alloc(arena, sizeof(ASTExpr));
-    e->kind = EXPR_BINARY;
-    e->pos = pos;
-    e->binary.op = op;
-    e->binary.left = left;
-    e->binary.right = right;
-    e->inferred_type = NULL;
-    return e;
-}
-
-ASTExpr *expr_new_call(Arena *arena, SourcePos pos, const char *callee, ASTExpr **args, size_t arg_count) {
-    ASTExpr *e = (ASTExpr *)arena_alloc(arena, sizeof(ASTExpr));
-    e->kind = EXPR_CALL;
-    e->pos = pos;
-    e->call.callee_name = arena_strdup(arena, callee);
-    e->call.args = args;
-    e->call.arg_count = arg_count;
-    e->inferred_type = NULL;
-    return e;
-}
-
-ASTStmt *stmt_new_return(Arena *arena, SourcePos pos, ASTExpr *val) {
+ASTStmt *stmt_new(Arena *arena, StmtKind kind, SourcePos pos) {
     ASTStmt *s = (ASTStmt *)arena_alloc(arena, sizeof(ASTStmt));
-    s->kind = STMT_RETURN;
+    memset(s, 0, sizeof(ASTStmt));
+    s->kind = kind;
     s->pos = pos;
-    s->ret.value = val;
     return s;
 }
 
-ASTStmt *stmt_new_var_decl(Arena *arena, SourcePos pos, const char *name, TypeNode *type, ASTExpr *init) {
-    ASTStmt *s = (ASTStmt *)arena_alloc(arena, sizeof(ASTStmt));
-    s->kind = STMT_VAR_DECL;
-    s->pos = pos;
-    s->var_decl.var_name = arena_strdup(arena, name);
-    s->var_decl.type = type;
-    s->var_decl.init = init;
-    return s;
-}
-
-ASTStmt *stmt_new_block(Arena *arena, SourcePos pos, ASTStmt **stmts, size_t count) {
-    ASTStmt *s = (ASTStmt *)arena_alloc(arena, sizeof(ASTStmt));
-    s->kind = STMT_BLOCK;
-    s->pos = pos;
-    s->block.stmts = stmts;
-    s->block.count = count;
-    return s;
-}
-
-static void print_indent(FILE *out, int indent) {
-    for (int i = 0; i < indent; i++) {
-        fputs("  ", out);
+static void type_write(const TypeNode *t, char *buf, size_t cap) {
+    if (!t) { snprintf(buf, cap, "?"); return; }
+    switch (t->kind) {
+        case TYPE_KIND_VOID:   snprintf(buf, cap, "void"); return;
+        case TYPE_KIND_INT:    snprintf(buf, cap, "int"); return;
+        case TYPE_KIND_BOOL:   snprintf(buf, cap, "bool"); return;
+        case TYPE_KIND_STRING: snprintf(buf, cap, "string"); return;
+        case TYPE_KIND_NIL:    snprintf(buf, cap, "nil"); return;
+        case TYPE_KIND_NAME:   snprintf(buf, cap, "%s", t->name ? t->name : "?"); return;
+        case TYPE_KIND_STRUCT: snprintf(buf, cap, "%s", t->name ? t->name : "struct{...}"); return;
+        case TYPE_KIND_POINTER:
+            if (cap > 1) {
+                buf[0] = '*';
+                type_write(t->base, buf + 1, cap - 1);
+            }
+            return;
     }
+    snprintf(buf, cap, "?");
 }
 
-static void ast_dump_expr(const ASTExpr *e, FILE *out, int indent) {
-    if (!e) {
-        print_indent(out, indent);
-        fprintf(out, "(null expr)\n");
-        return;
+const char *type_to_string(const TypeNode *t) {
+    static char bufs[4][128];
+    static int next = 0;
+    char *buf = bufs[next];
+    next = (next + 1) % 4;
+    type_write(t, buf, sizeof(bufs[0]));
+    return buf;
+}
+
+/* ------------------------------------------------------------------ */
+/* AST dump (-dump-ast)                                                */
+/* ------------------------------------------------------------------ */
+
+static void indent_by(FILE *out, int n) {
+    for (int i = 0; i < n; i++) fputs("  ", out);
+}
+
+static void dump_expr(const ASTExpr *e, FILE *out, int ind);
+
+static void dump_string(const char *s, size_t len, FILE *out) {
+    fputc('"', out);
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '\n') fputs("\\n", out);
+        else if (c == '\t') fputs("\\t", out);
+        else if (c == '"') fputs("\\\"", out);
+        else if (c == '\\') fputs("\\\\", out);
+        else if (c < 32 || c >= 127) fprintf(out, "\\x%02x", c);
+        else fputc(c, out);
     }
-    print_indent(out, indent);
+    fputc('"', out);
+}
+
+static void dump_expr(const ASTExpr *e, FILE *out, int ind) {
+    indent_by(out, ind);
+    if (!e) { fprintf(out, "<null>\n"); return; }
     switch (e->kind) {
         case EXPR_INT_LIT:
-            fprintf(out, "IntLit(%lld)\n", (long long)e->int_val);
+            fprintf(out, "Int %lld\n", (long long)e->int_val);
             break;
         case EXPR_STRING_LIT:
-            fprintf(out, "StringLit(\"%s\")\n", e->str_val ? e->str_val : "");
+            fprintf(out, "String ");
+            dump_string(e->str_val, e->str_len, out);
+            fputc('\n', out);
             break;
         case EXPR_IDENT:
-            fprintf(out, "Ident(%s)\n", e->ident_name);
+            fprintf(out, "Ident %s\n", e->ident_name);
             break;
         case EXPR_BINARY:
-            fprintf(out, "BinaryExpr(%s)\n", token_type_name(e->binary.op));
-            ast_dump_expr(e->binary.left, out, indent + 1);
-            ast_dump_expr(e->binary.right, out, indent + 1);
+            fprintf(out, "Binary %s\n", token_type_name(e->binary.op));
+            dump_expr(e->binary.left, out, ind + 1);
+            dump_expr(e->binary.right, out, ind + 1);
             break;
         case EXPR_UNARY:
-            fprintf(out, "UnaryExpr(%s)\n", token_type_name(e->unary.op));
-            ast_dump_expr(e->unary.operand, out, indent + 1);
+            fprintf(out, "Unary %s\n", token_type_name(e->unary.op));
+            dump_expr(e->unary.operand, out, ind + 1);
             break;
         case EXPR_CALL:
-            fprintf(out, "CallExpr(%s, args=%zu)\n", e->call.callee_name, e->call.arg_count);
+            fprintf(out, "Call (%zu args)\n", e->call.arg_count);
+            dump_expr(e->call.callee, out, ind + 1);
             for (size_t i = 0; i < e->call.arg_count; i++) {
-                ast_dump_expr(e->call.args[i], out, indent + 1);
+                dump_expr(e->call.args[i], out, ind + 1);
             }
             break;
-        case EXPR_FIELD_ACCESS:
-            fprintf(out, "FieldAccess(.%s)\n", e->field_access.field_name);
-            ast_dump_expr(e->field_access.target, out, indent + 1);
+        case EXPR_SELECTOR:
+            fprintf(out, "Selector .%s\n", e->selector.field_name);
+            dump_expr(e->selector.target, out, ind + 1);
+            break;
+        case EXPR_NEW:
+            fprintf(out, "New %s\n", type_to_string(e->new_type));
             break;
     }
 }
 
-static void ast_dump_stmt(const ASTStmt *s, FILE *out, int indent) {
+static void dump_spec(const VarSpec *v, FILE *out, int ind) {
+    indent_by(out, ind);
+    fprintf(out, "%s", v->is_const ? "Const" : "Var");
+    for (size_t i = 0; i < v->name_count; i++) {
+        fprintf(out, "%s%s", i ? ", " : " ", v->names[i]);
+    }
+    if (v->type) fprintf(out, " : %s", type_to_string(v->type));
+    fputc('\n', out);
+    for (size_t i = 0; i < v->value_count; i++) {
+        dump_expr(v->values[i], out, ind + 1);
+    }
+}
+
+static void dump_stmt(const ASTStmt *s, FILE *out, int ind) {
     if (!s) return;
-    print_indent(out, indent);
     switch (s->kind) {
         case STMT_BLOCK:
-            fprintf(out, "BlockStmt (%zu statements)\n", s->block.count);
-            for (size_t i = 0; i < s->block.count; i++) {
-                ast_dump_stmt(s->block.stmts[i], out, indent + 1);
-            }
+            indent_by(out, ind);
+            fprintf(out, "Block\n");
+            for (size_t i = 0; i < s->block.count; i++) dump_stmt(s->block.stmts[i], out, ind + 1);
             break;
         case STMT_EXPR:
-            fprintf(out, "ExprStmt:\n");
-            ast_dump_expr(s->expr_stmt, out, indent + 1);
+            indent_by(out, ind);
+            fprintf(out, "ExprStmt\n");
+            dump_expr(s->expr_stmt, out, ind + 1);
             break;
         case STMT_VAR_DECL:
-            fprintf(out, "VarDeclStmt: %s\n", s->var_decl.var_name);
-            if (s->var_decl.init) {
-                ast_dump_expr(s->var_decl.init, out, indent + 1);
-            }
+            dump_spec(&s->var_decl, out, ind);
             break;
         case STMT_SHORT_VAR_DECL:
-            fprintf(out, "ShortVarDeclStmt: %s :=\n", s->short_var_decl.var_name);
-            ast_dump_expr(s->short_var_decl.init, out, indent + 1);
-            break;
-        case STMT_ASSIGN:
-            fprintf(out, "AssignStmt: %s =\n", s->assign.var_name);
-            ast_dump_expr(s->assign.value, out, indent + 1);
-            break;
-        case STMT_RETURN:
-            fprintf(out, "ReturnStmt:\n");
-            if (s->ret.value) {
-                ast_dump_expr(s->ret.value, out, indent + 1);
+            indent_by(out, ind);
+            fprintf(out, "ShortVarDecl");
+            for (size_t i = 0; i < s->short_var_decl.name_count; i++) {
+                fprintf(out, "%s%s", i ? ", " : " ", s->short_var_decl.names[i]);
+            }
+            fputc('\n', out);
+            for (size_t i = 0; i < s->short_var_decl.value_count; i++) {
+                dump_expr(s->short_var_decl.values[i], out, ind + 1);
             }
             break;
+        case STMT_ASSIGN:
+            indent_by(out, ind);
+            fprintf(out, "Assign %s\n", token_type_name(s->assign.op));
+            for (size_t i = 0; i < s->assign.lhs_count; i++) dump_expr(s->assign.lhs[i], out, ind + 1);
+            for (size_t i = 0; i < s->assign.rhs_count; i++) dump_expr(s->assign.rhs[i], out, ind + 1);
+            break;
+        case STMT_INC_DEC:
+            indent_by(out, ind);
+            fprintf(out, "IncDec %s\n", token_type_name(s->inc_dec.op));
+            dump_expr(s->inc_dec.target, out, ind + 1);
+            break;
+        case STMT_RETURN:
+            indent_by(out, ind);
+            fprintf(out, "Return\n");
+            if (s->ret.value) dump_expr(s->ret.value, out, ind + 1);
+            break;
         case STMT_IF:
-            fprintf(out, "IfStmt (Condition):\n");
-            ast_dump_expr(s->if_stmt.cond, out, indent + 1);
-            print_indent(out, indent);
-            fprintf(out, "Then Branch:\n");
-            ast_dump_stmt(s->if_stmt.then_branch, out, indent + 1);
+            indent_by(out, ind);
+            fprintf(out, "If\n");
+            dump_expr(s->if_stmt.cond, out, ind + 1);
+            dump_stmt(s->if_stmt.then_branch, out, ind + 1);
             if (s->if_stmt.else_branch) {
-                print_indent(out, indent);
-                fprintf(out, "Else Branch:\n");
-                ast_dump_stmt(s->if_stmt.else_branch, out, indent + 1);
+                indent_by(out, ind);
+                fprintf(out, "Else\n");
+                dump_stmt(s->if_stmt.else_branch, out, ind + 1);
             }
             break;
         case STMT_FOR:
-            fprintf(out, "ForStmt:\n");
-            if (s->for_stmt.cond) {
-                print_indent(out, indent + 1);
-                fprintf(out, "Cond:\n");
-                ast_dump_expr(s->for_stmt.cond, out, indent + 2);
-            }
-            print_indent(out, indent + 1);
-            fprintf(out, "Body:\n");
-            ast_dump_stmt(s->for_stmt.body, out, indent + 2);
+            indent_by(out, ind);
+            fprintf(out, "For\n");
+            if (s->for_stmt.init) { indent_by(out, ind + 1); fprintf(out, "init:\n"); dump_stmt(s->for_stmt.init, out, ind + 2); }
+            if (s->for_stmt.cond) { indent_by(out, ind + 1); fprintf(out, "cond:\n"); dump_expr(s->for_stmt.cond, out, ind + 2); }
+            if (s->for_stmt.post) { indent_by(out, ind + 1); fprintf(out, "post:\n"); dump_stmt(s->for_stmt.post, out, ind + 2); }
+            dump_stmt(s->for_stmt.body, out, ind + 1);
+            break;
+        case STMT_BREAK:
+            indent_by(out, ind);
+            fprintf(out, "Break\n");
+            break;
+        case STMT_CONTINUE:
+            indent_by(out, ind);
+            fprintf(out, "Continue\n");
             break;
     }
 }
 
 void ast_dump(const ASTProgram *prog, FILE *out) {
-    if (!prog) {
-        fprintf(out, "Empty Program AST\n");
-        return;
+    if (!prog) return;
+    fprintf(out, "Package %s\n", prog->package_name ? prog->package_name : "?");
+    for (size_t i = 0; i < prog->import_count; i++) {
+        fprintf(out, "  Import \"%s\"\n", prog->imports[i].path);
     }
-    fprintf(out, "Program (Package: %s, Declarations: %zu)\n",
-            prog->package_name ? prog->package_name : "<anonymous>",
-            prog->decl_count);
-
     for (size_t i = 0; i < prog->decl_count; i++) {
-        ASTDecl *d = prog->decls[i];
+        const ASTDecl *d = prog->decls[i];
         switch (d->kind) {
             case DECL_FUNC:
-                print_indent(out, 1);
-                fprintf(out, "FuncDecl: func %s (params: %zu)\n", d->func.name, d->func.param_count);
+                fprintf(out, "  Func %s(", d->func.name);
                 for (size_t p = 0; p < d->func.param_count; p++) {
-                    print_indent(out, 2);
-                    fprintf(out, "Param: %s : %s\n", d->func.params[p].name,
-                            d->func.params[p].type && d->func.params[p].type->name ? d->func.params[p].type->name : "any");
+                    fprintf(out, "%s%s %s", p ? ", " : "", d->func.params[p].name,
+                            type_to_string(d->func.params[p].type));
                 }
-                if (d->func.body) {
-                    ast_dump_stmt(d->func.body, out, 2);
+                fprintf(out, ")");
+                if (d->func.return_type && d->func.return_type->kind != TYPE_KIND_VOID) {
+                    fprintf(out, " %s", type_to_string(d->func.return_type));
                 }
+                fputc('\n', out);
+                dump_stmt(d->func.body, out, 2);
                 break;
             case DECL_VAR:
-                print_indent(out, 1);
-                fprintf(out, "GlobalVarDecl: var %s\n", d->var.var_name);
-                if (d->var.init) {
-                    ast_dump_expr(d->var.init, out, 2);
+                dump_spec(&d->var, out, 1);
+                break;
+            case DECL_TYPE: {
+                const TypeNode *t = d->type_decl.type;
+                fprintf(out, "  Type %s struct\n", d->type_decl.name);
+                if (t && t->kind == TYPE_KIND_STRUCT) {
+                    for (size_t f = 0; f < t->field_count; f++) {
+                        fprintf(out, "    Field %s %s\n", t->fields[f].name, type_to_string(t->fields[f].type));
+                    }
                 }
                 break;
-            case DECL_TYPE:
-                print_indent(out, 1);
-                fprintf(out, "TypeDecl: type %s struct\n", d->type_decl.name);
-                break;
+            }
         }
     }
 }

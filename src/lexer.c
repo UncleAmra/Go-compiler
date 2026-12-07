@@ -186,29 +186,45 @@ Token lexer_next_token(Lexer *l) {
         return tok;
     }
 
-    /* Numeric literals */
+    /* Numeric literals (decimal and hexadecimal). Values must fit in int64. */
     if (isdigit((unsigned char)c)) {
-        int64_t val = c - '0';
+        uint64_t val = (uint64_t)(c - '0');
+        bool overflow = false;
+        bool bad_hex = false;
         if (c == '0' && (peek_char(l) == 'x' || peek_char(l) == 'X')) {
             advance_char(l); /* 'x' */
             val = 0;
+            if (!isxdigit((unsigned char)peek_char(l))) bad_hex = true;
             while (isxdigit((unsigned char)peek_char(l))) {
                 char h = advance_char(l);
                 int d = isdigit((unsigned char)h) ? (h - '0') : (tolower((unsigned char)h) - 'a' + 10);
-                val = (val << 4) | d;
+                if (val > (UINT64_MAX >> 4)) overflow = true;
+                val = (val << 4) | (uint64_t)d;
             }
         } else {
             while (isdigit((unsigned char)peek_char(l))) {
-                val = val * 10 + (advance_char(l) - '0');
+                uint64_t d = (uint64_t)(advance_char(l) - '0');
+                if (val > (UINT64_MAX - d) / 10) overflow = true;
+                val = val * 10 + d;
             }
         }
+        if (isalpha((unsigned char)peek_char(l)) || peek_char(l) == '_') {
+            report_error(pos, "invalid character '%c' in numeric literal", peek_char(l));
+            while (isalnum((unsigned char)peek_char(l)) || peek_char(l) == '_') advance_char(l);
+        } else if (bad_hex) {
+            report_error(pos, "hexadecimal literal has no digits");
+        } else if (overflow || val > (uint64_t)INT64_MAX + 1) {
+            report_error(pos, "integer literal overflows int");
+        }
+        /* 9223372036854775808 is stored as INT64_MIN: only valid directly after a unary
+         * minus, which the parser checks. */
         size_t len = (size_t)(&l->source[l->cursor] - start_ptr);
         Token tok;
         tok.type = TOKEN_INT_LIT;
         tok.start = start_ptr;
         tok.length = len;
         tok.pos = pos;
-        tok.int_val = val;
+        tok.int_val = (int64_t)val;
         tok.is_auto_semicolon = false;
         l->last_emitted_type = TOKEN_INT_LIT;
         return tok;
@@ -225,7 +241,7 @@ Token lexer_next_token(Lexer *l) {
         if (peek_char(l) == '"') {
             advance_char(l); /* closing quote */
         } else {
-            report_error(pos, "Unterminated string literal");
+            report_error(pos, "unterminated string literal");
         }
         size_t len = (size_t)(&l->source[l->cursor] - start_ptr);
         Token tok;
@@ -251,9 +267,18 @@ Token lexer_next_token(Lexer *l) {
             else if (peek_char(l) == '=') { advance_char(l); type = TOKEN_MINUS_ASSIGN; }
             else { type = TOKEN_MINUS; }
             break;
-        case '*': type = TOKEN_STAR; break;
-        case '/': type = TOKEN_SLASH; break;
-        case '%': type = TOKEN_PERCENT; break;
+        case '*':
+            if (peek_char(l) == '=') { advance_char(l); type = TOKEN_STAR_ASSIGN; }
+            else { type = TOKEN_STAR; }
+            break;
+        case '/':
+            if (peek_char(l) == '=') { advance_char(l); type = TOKEN_SLASH_ASSIGN; }
+            else { type = TOKEN_SLASH; }
+            break;
+        case '%':
+            if (peek_char(l) == '=') { advance_char(l); type = TOKEN_PERCENT_ASSIGN; }
+            else { type = TOKEN_PERCENT; }
+            break;
         case '&':
             if (peek_char(l) == '&') { advance_char(l); type = TOKEN_AND_AND; }
             else { type = TOKEN_AMP; }
@@ -295,7 +320,7 @@ Token lexer_next_token(Lexer *l) {
         case '.': type = TOKEN_DOT; break;
         case ';': type = TOKEN_SEMICOLON; break;
         default:
-            report_error(pos, "Unexpected character: '%c' (0x%02X)", c, (unsigned char)c);
+            report_error(pos, "unexpected character '%c' (0x%02X)", c, (unsigned char)c);
             type = TOKEN_ILLEGAL;
             break;
     }

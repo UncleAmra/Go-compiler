@@ -1,7 +1,12 @@
+/* minigo driver: runs the pipeline and stops at the stage asked for on the command line.
+ *
+ *   source -> tokens -> AST -> typed AST -> TAC -> CFG -> SSA -> (O1) -> x86-64 asm -> gcc
+ *
+ * Exit status: 0 success, 1 error in the source program, 2 internal/tool failure.
+ */
 #include <iostream>
 #include <fstream>
 #include <string>
-#include <vector>
 #include <cstdlib>
 #include <cstring>
 
@@ -15,229 +20,192 @@
 #include "minigo/opt.h"
 #include "minigo/codegen_ssa.h"
 
-static void print_usage(const char *prog_name) {
-    std::cout << "Mini Go Compiler (minigo) - SSA & x86-64 Backend\n";
-    std::cout << "Usage: " << prog_name << " [options] <source.go>\n\n";
-    std::cout << "Pipeline & Debug Inspection Options:\n";
-    std::cout << "  -dump-tokens       Tokenize the input file and print tokens\n";
-    std::cout << "  -dump-ast          Parse the input file and print AST representation\n";
-    std::cout << "  -typecheck         Typecheck the program and report errors\n";
-    std::cout << "  -dump-tac          Lower AST to Three-Address Code (TAC) and print IR\n";
-    std::cout << "  -dump-cfg          Construct Control Flow Graph (CFG) and print basic blocks\n";
-    std::cout << "  -dump-ssa          Convert CFG to Static Single Assignment (SSA) and print IR\n";
-    std::cout << "  -O1, -opt          Run SSA optimizations (Constant Folding & DCE) with debug logs\n";
-    std::cout << "  -S                 Generate x86-64 assembly text to stdout or specified -o file\n";
-    std::cout << "  -o <file>          Specify output file (.s assembly or native executable)\n";
-    std::cout << "  -h, --help         Show this help information\n";
+static void print_usage(const char *prog) {
+    std::cout <<
+        "minigo - a compiler for a subset of Go, targeting x86-64\n"
+        "\n"
+        "usage: " << prog << " [options] file.go\n"
+        "\n"
+        "  -o <file>       output file (executable, or assembly with -S)\n"
+        "  -S              stop after code generation, write assembly (stdout if no -o)\n"
+        "  -O0 / -O1       disable / enable SSA optimizations (default -O0)\n"
+        "  -target <os>    calling convention of the generated code: windows or linux\n"
+        "                  (default: the host; linking requires target == host)\n"
+        "  --parse-only    stop after parsing\n"
+        "  --type-only     stop after type checking (also: -typecheck)\n"
+        "  -dump-tokens    print the token stream\n"
+        "  -dump-ast       print the abstract syntax tree\n"
+        "  -dump-tac       print the three-address code\n"
+        "  -dump-cfg       print the control-flow graph with dominator information\n"
+        "  -dump-ssa       print the SSA form (with -O1: before and after optimization)\n"
+        "  -h, --help      show this help\n"
+        "\n"
+        "exit status: 0 ok, 1 error in the program, 2 internal or tool error\n";
 }
 
-int main(int argc, char **argv) {
-    if (argc < 2) {
-        print_usage(argv[0]);
-        return 1;
+struct Cleanup {
+    Arena *arena = nullptr;
+    char *source = nullptr;
+    ~Cleanup() {
+        if (arena) arena_free_all(arena);
+        free(source);
     }
+};
 
+int main(int argc, char **argv) {
     const char *source_path = nullptr;
     const char *output_path = nullptr;
-    bool dump_tokens = false;
-    bool dump_ast = false;
-    bool do_typecheck = false;
-    bool dump_tac = false;
-    bool dump_cfg = false;
-    bool dump_ssa = false;
-    bool optimize = false;
-    bool emit_assembly = false;
+    bool dump_tokens = false, dump_ast = false, parse_only = false, type_only = false;
+    bool dump_tac = false, dump_cfg = false, dump_ssa = false;
+    bool optimize = false, emit_assembly = false;
+#if defined(_WIN32) || defined(__CYGWIN__)
+    bool target_windows = true;
+#else
+    bool target_windows = false;
+#endif
 
     for (int i = 1; i < argc; ++i) {
-        if (strcmp(argv[i], "-dump-tokens") == 0) {
-            dump_tokens = true;
-        } else if (strcmp(argv[i], "-dump-ast") == 0) {
-            dump_ast = true;
-        } else if (strcmp(argv[i], "-typecheck") == 0) {
-            do_typecheck = true;
-        } else if (strcmp(argv[i], "-dump-tac") == 0) {
-            dump_tac = true;
-        } else if (strcmp(argv[i], "-dump-cfg") == 0) {
-            dump_cfg = true;
-        } else if (strcmp(argv[i], "-dump-ssa") == 0) {
-            dump_ssa = true;
-        } else if (strcmp(argv[i], "-O1") == 0 || strcmp(argv[i], "-opt") == 0) {
-            optimize = true;
-        } else if (strcmp(argv[i], "-S") == 0) {
-            emit_assembly = true;
-        } else if (strcmp(argv[i], "-o") == 0) {
-            if (i + 1 < argc) {
-                output_path = argv[++i];
-            } else {
-                std::cerr << "Error: -o requires an argument\n";
-                return 1;
+        const char *a = argv[i];
+        if (!strcmp(a, "-dump-tokens")) dump_tokens = true;
+        else if (!strcmp(a, "-dump-ast")) dump_ast = true;
+        else if (!strcmp(a, "--parse-only")) parse_only = true;
+        else if (!strcmp(a, "--type-only") || !strcmp(a, "-typecheck")) type_only = true;
+        else if (!strcmp(a, "-dump-tac")) dump_tac = true;
+        else if (!strcmp(a, "-dump-cfg")) dump_cfg = true;
+        else if (!strcmp(a, "-dump-ssa")) dump_ssa = true;
+        else if (!strcmp(a, "-O1") || !strcmp(a, "-opt")) optimize = true;
+        else if (!strcmp(a, "-O0")) optimize = false;
+        else if (!strcmp(a, "-S")) emit_assembly = true;
+        else if (!strcmp(a, "-target")) {
+            if (i + 1 >= argc || (strcmp(argv[i + 1], "windows") && strcmp(argv[i + 1], "linux"))) {
+                std::cerr << "minigo: -target expects 'windows' or 'linux'\n";
+                return 2;
             }
-        } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            target_windows = !strcmp(argv[++i], "windows");
+        }
+        else if (!strcmp(a, "-o")) {
+            if (i + 1 >= argc) {
+                std::cerr << "minigo: -o requires an argument\n";
+                return 2;
+            }
+            output_path = argv[++i];
+        } else if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
             print_usage(argv[0]);
             return 0;
-        } else if (argv[i][0] == '-') {
-            std::cerr << "Unknown option: " << argv[i] << "\n";
+        } else if (a[0] == '-') {
+            std::cerr << "minigo: unknown option " << a << "\n";
             print_usage(argv[0]);
-            return 1;
+            return 2;
         } else {
-            source_path = argv[i];
+            source_path = a;
         }
     }
-
     if (!source_path) {
-        std::cerr << "Error: No input file specified\n";
-        return 1;
+        print_usage(argv[0]);
+        return 2;
     }
 
+    Cleanup cleanup;
     size_t source_len = 0;
-    char *source = read_file_to_string(source_path, &source_len);
-    if (!source) {
-        std::cerr << "Error: Could not open source file '" << source_path << "'\n";
-        return 1;
+    cleanup.source = read_file_to_string(source_path, &source_len);
+    if (!cleanup.source) {
+        std::cerr << "minigo: cannot open " << source_path << "\n";
+        return 2;
     }
+    const char *source = cleanup.source;
 
-    /* Phase 1: Lexical Analysis */
+    /* 1. Lexical analysis */
     if (dump_tokens) {
         Lexer lexer;
         lexer_init(&lexer, source_path, source, source_len);
-        std::cout << "--- Tokens for " << source_path << " ---\n";
-        while (true) {
+        for (;;) {
             Token tok = lexer_next_token(&lexer);
             token_print(&tok);
             if (tok.type == TOKEN_EOF) break;
         }
-        free(source);
-        return 0;
+        return g_error_count ? 1 : 0;
     }
 
-    /* Phase 2: Syntax Analysis & AST Construction */
+    /* 2. Parsing */
     Arena arena;
     arena_init(&arena, 64 * 1024);
-
+    cleanup.arena = &arena;
     Parser parser;
     parser_init(&parser, source_path, source, source_len, &arena);
     ASTProgram *ast = parser_parse_program(&parser);
-
-    if (parser.had_error) {
-        std::cerr << "Compilation failed: parsing errors encountered.\n";
-        arena_free_all(&arena);
-        free(source);
-        return 1;
-    }
-
+    if (parser.had_error || g_error_count) return 1;
     if (dump_ast) {
-        std::cout << "--- AST for " << source_path << " ---\n";
         ast_dump(ast, stdout);
-        arena_free_all(&arena);
-        free(source);
         return 0;
     }
+    if (parse_only) return 0;
 
-    /* Phase 3: Semantic Analysis / Type Checking */
+    /* 3. Semantic analysis */
     TypeChecker tc;
     typechecker_init(&tc, &arena);
-    bool type_ok = typecheck_program(&tc, ast);
+    diag_begin_buffering();
+    bool typed_ok = typecheck_program(&tc, ast);
+    diag_flush();
+    if (!typed_ok || g_error_count) return 1;
+    if (type_only) return 0;
 
-    if (do_typecheck) {
-        if (type_ok) {
-            std::cout << "Type checking passed successfully: " << source_path << "\n";
-        } else {
-            std::cerr << "Type checking failed with errors: " << source_path << "\n";
-        }
-        arena_free_all(&arena);
-        free(source);
-        return type_ok ? 0 : 1;
-    }
-
-    /* Phase 4: TAC Lowering */
-    minigo::TACProgram tac_prog = minigo::lower_ast_to_tac(ast);
-
+    /* 4. Three-address code */
+    minigo::TACProgram tac = minigo::lower_ast_to_tac(ast);
     if (dump_tac) {
-        std::cout << "--- Three-Address Code (TAC) for " << source_path << " ---\n";
-        tac_prog.dump(std::cout);
-        arena_free_all(&arena);
-        free(source);
+        tac.dump(std::cout);
         return 0;
     }
 
-    /* Phase 5: CFG Construction */
-    minigo::CFGProgram cfg_prog = minigo::build_cfg(tac_prog);
-
+    /* 5. Control-flow graph and dominators */
+    minigo::CFGProgram cfg = minigo::build_cfg(tac);
     if (dump_cfg) {
-        std::cout << "--- Control Flow Graph (CFG) for " << source_path << " ---\n";
-        cfg_prog.dump(std::cout);
-        arena_free_all(&arena);
-        free(source);
+        cfg.dump(std::cout);
         return 0;
     }
 
-    /* Phase 6: SSA Form Conversion */
-    minigo::SSAProgram ssa_prog = minigo::convert_cfg_to_ssa(cfg_prog);
-
-    /* Phase 7: Optimization Passes (Constant Folding & DCE) */
-    if (optimize) {
-        minigo::optimize_program(ssa_prog, /*verbose=*/true, std::cout);
-        if (dump_ssa) {
-            arena_free_all(&arena);
-            free(source);
-            return 0;
-        }
-    } else if (dump_ssa) {
-        std::cout << "--- Static Single Assignment (SSA) for " << source_path << " ---\n";
-        ssa_prog.dump(std::cout);
-        arena_free_all(&arena);
-        free(source);
+    /* 6. SSA construction and 7. optimization */
+    minigo::SSAProgram ssa = minigo::convert_cfg_to_ssa(cfg);
+    if (optimize) minigo::optimize_program(ssa, dump_ssa, std::cout);
+    if (dump_ssa) {
+        if (!optimize) ssa.dump(std::cout);
         return 0;
     }
 
-    /* Phase 8: x86-64 Target Code Generation */
-    minigo::CodegenOptions cg_opts;
-#if defined(_WIN32) || defined(__CYGWIN__)
-    cg_opts.is_windows_target = true;
-#else
-    cg_opts.is_windows_target = false;
-#endif
+    /* 8. x86-64 code generation */
+    minigo::CodegenOptions cg;
+    cg.is_windows_target = target_windows;
 
     if (emit_assembly) {
         if (output_path) {
-            if (!minigo::generate_x86_assembly_file(ssa_prog, output_path, cg_opts)) {
-                std::cerr << "Error: Could not write assembly to '" << output_path << "'\n";
-                arena_free_all(&arena);
-                free(source);
-                return 1;
+            if (!minigo::generate_x86_assembly_file(ssa, output_path, cg)) {
+                std::cerr << "minigo: cannot write " << output_path << "\n";
+                return 2;
             }
         } else {
-            minigo::generate_x86_assembly(ssa_prog, std::cout, cg_opts);
+            minigo::generate_x86_assembly(ssa, std::cout, cg);
         }
-        arena_free_all(&arena);
-        free(source);
         return 0;
     }
 
-    /* Phase 9: GCC Driver & Assembler/Linker Bridge */
-    std::string temp_asm = "minigo_tmp_" + std::to_string(rand()) + ".s";
-    if (!minigo::generate_x86_assembly_file(ssa_prog, temp_asm, cg_opts)) {
-        std::cerr << "Error: Could not create temporary assembly file\n";
-        arena_free_all(&arena);
-        free(source);
-        return 1;
-    }
-
+    /* 9. Assemble and link with gcc */
+#if defined(_WIN32) || defined(__CYGWIN__)
     std::string bin_out = output_path ? output_path : "a.exe";
-    std::string cmd = "gcc -no-pie -o \"" + bin_out + "\" \"" + temp_asm + "\"";
-    int ret = system(cmd.c_str());
-    remove(temp_asm.c_str());
-
-    if (ret != 0) {
-        std::cerr << "Assembler/Linker (GCC) failed with code " << ret << "\n";
-        arena_free_all(&arena);
-        free(source);
-        return 1;
+    const char *pie_flag = "";
+#else
+    std::string bin_out = output_path ? output_path : "a.out";
+    const char *pie_flag = " -no-pie";
+#endif
+    std::string asm_path = bin_out + ".minigo.s";
+    if (!minigo::generate_x86_assembly_file(ssa, asm_path, cg)) {
+        std::cerr << "minigo: cannot write " << asm_path << "\n";
+        return 2;
     }
-
-    std::cout << "Successfully compiled '" << source_path << "' -> '" << bin_out << "'\n";
-
-    arena_free_all(&arena);
-    free(source);
+    std::string cmd = std::string("gcc") + pie_flag + " -o \"" + bin_out + "\" \"" + asm_path + "\"";
+    int rc = system(cmd.c_str());
+    remove(asm_path.c_str());
+    if (rc != 0) {
+        std::cerr << "minigo: assembler/linker (gcc) failed\n";
+        return 2;
+    }
     return 0;
 }

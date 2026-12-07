@@ -41,6 +41,8 @@ struct CFGFunc {
 
 struct CFGProgram {
     std::vector<CFGFunc> funcs;
+    std::vector<TACString> strings;
+    std::vector<TACGlobal> globals;
 
     std::string to_string() const;
     void dump(std::ostream &os) const;

@@ -21,16 +21,19 @@ bool BasicBlock::has_predecessor(int pred_id) const {
 
 std::string BasicBlock::to_string() const {
     std::ostringstream oss;
-    oss << "  B" << id;
-    if (!label.empty()) {
-        oss << " (" << label << ")";
-    }
-    oss << ":\n    [preds:";
+    oss << "  B" << id << ":\n    [preds:";
     for (int p : preds) oss << " B" << p;
     oss << " | succs:";
     for (int s : succs) oss << " B" << s;
-    oss << "]\n";
-
+    oss << " | idom: ";
+    if (idom >= 0) oss << "B" << idom; else oss << "-";
+    oss << " | DF: {";
+    bool first = true;
+    for (int d : dom_frontier) {
+        oss << (first ? "" : " ") << "B" << d;
+        first = false;
+    }
+    oss << "}]\n";
     for (const auto &instr : instrs) {
         oss << instr.to_string() << "\n";
     }
@@ -53,7 +56,9 @@ const BasicBlock *CFGFunc::get_block(int id) const {
 
 std::string CFGFunc::to_string() const {
     std::ostringstream oss;
-    oss << "CFG for func " << name << "():\n";
+    oss << "func " << name << "(";
+    for (size_t i = 0; i < params.size(); ++i) oss << (i ? ", " : "") << params[i];
+    oss << "):\n";
     for (const auto &b : blocks) {
         oss << b.to_string();
     }
@@ -74,6 +79,8 @@ void CFGProgram::dump(std::ostream &os) const {
 
 CFGProgram build_cfg(const TACProgram &tac_prog) {
     CFGProgram cfg_prog;
+    cfg_prog.strings = tac_prog.strings;
+    cfg_prog.globals = tac_prog.globals;
 
     for (const auto &tfunc : tac_prog.funcs) {
         CFGFunc cfunc;

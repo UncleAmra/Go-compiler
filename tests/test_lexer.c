@@ -1,89 +1,98 @@
+/* Unit tests for the lexer: keywords, operators, literals and automatic
+ * semicolon insertion. Run by `make test`. */
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
 #include "minigo/lexer.h"
 
-static void test_keywords(void) {
-    const char *src = "package main\nfunc foo() {\nreturn 42\n}\n";
+static void expect_tokens(const char *name, const char *src, const TokenType *want, size_t n) {
     Lexer l;
-    lexer_init(&l, "test_keywords.go", src, strlen(src));
+    lexer_init(&l, name, src, strlen(src));
+    for (size_t i = 0; i < n; i++) {
+        Token t = lexer_next_token(&l);
+        if (t.type != want[i]) {
+            fprintf(stderr, "%s: token %zu: got %s, want %s\n", name, i, token_type_name(t.type),
+                    token_type_name(want[i]));
+            assert(0);
+        }
+    }
+    printf("[PASS] %s\n", name);
+}
 
-    Token t = lexer_next_token(&l);
-    assert(t.type == TOKEN_PACKAGE);
+static void test_keywords_and_asi(void) {
+    const char *src = "package main\nfunc foo() {\nreturn 42\n}\n";
+    TokenType want[] = {
+        TOKEN_PACKAGE, TOKEN_IDENT, TOKEN_SEMICOLON,
+        TOKEN_FUNC, TOKEN_IDENT, TOKEN_LPAREN, TOKEN_RPAREN, TOKEN_LBRACE,
+        TOKEN_RETURN, TOKEN_INT_LIT, TOKEN_SEMICOLON,
+        TOKEN_RBRACE, TOKEN_SEMICOLON, TOKEN_EOF
+    };
+    expect_tokens("keywords and semicolon insertion", src, want, sizeof(want) / sizeof(want[0]));
 
-    t = lexer_next_token(&l);
-    assert(t.type == TOKEN_IDENT);
-
-    t = lexer_next_token(&l);
-    assert(t.type == TOKEN_SEMICOLON); /* ASI after 'main' before '\n' */
-    assert(t.is_auto_semicolon);
-
-    t = lexer_next_token(&l);
-    assert(t.type == TOKEN_FUNC);
-
-    t = lexer_next_token(&l);
-    assert(t.type == TOKEN_IDENT);
-
-    t = lexer_next_token(&l);
-    assert(t.type == TOKEN_LPAREN);
-
-    t = lexer_next_token(&l);
-    assert(t.type == TOKEN_RPAREN);
-
-    t = lexer_next_token(&l);
-    assert(t.type == TOKEN_LBRACE);
-
-    t = lexer_next_token(&l);
-    assert(t.type == TOKEN_RETURN);
-
-    t = lexer_next_token(&l);
-    assert(t.type == TOKEN_INT_LIT);
-    assert(t.int_val == 42);
-
-    t = lexer_next_token(&l);
-    assert(t.type == TOKEN_SEMICOLON); /* ASI after '42' before '\n' */
-    assert(t.is_auto_semicolon);
-
-    t = lexer_next_token(&l);
-    assert(t.type == TOKEN_RBRACE);
-
-    t = lexer_next_token(&l);
-    assert(t.type == TOKEN_SEMICOLON); /* ASI after '}' before '\n' */
-    assert(t.is_auto_semicolon);
-
-    t = lexer_next_token(&l);
-    assert(t.type == TOKEN_EOF);
-
-    printf("[PASS] test_keywords & automatic semicolon insertion\n");
+    Lexer l;
+    lexer_init(&l, "asi", src, strlen(src));
+    lexer_next_token(&l);
+    lexer_next_token(&l);
+    Token semi = lexer_next_token(&l);
+    assert(semi.is_auto_semicolon);
 }
 
 static void test_operators(void) {
-    const char *src = "x := a + b * (c - 10) == 0";
+    const char *src = "x := a + b * (c - 10) == 0 && !d || e != f << 2 >> 1 & g | h ^ i";
+    TokenType want[] = {
+        TOKEN_IDENT, TOKEN_COLON_ASSIGN, TOKEN_IDENT, TOKEN_PLUS, TOKEN_IDENT, TOKEN_STAR,
+        TOKEN_LPAREN, TOKEN_IDENT, TOKEN_MINUS, TOKEN_INT_LIT, TOKEN_RPAREN, TOKEN_EQ_EQ,
+        TOKEN_INT_LIT, TOKEN_AND_AND, TOKEN_EXCLAMATION, TOKEN_IDENT, TOKEN_OR_OR, TOKEN_IDENT,
+        TOKEN_NOT_EQ, TOKEN_IDENT, TOKEN_SHL, TOKEN_INT_LIT, TOKEN_SHR, TOKEN_INT_LIT, TOKEN_AMP,
+        TOKEN_IDENT, TOKEN_PIPE, TOKEN_IDENT, TOKEN_CARET, TOKEN_IDENT
+    };
+    expect_tokens("operators", src, want, sizeof(want) / sizeof(want[0]));
+}
+
+static void test_compound_assignment(void) {
+    const char *src = "x += 1\ny *= 2; z %= 3\nf(a)\nw--\n/* multi\nline */ q /= 0x1F";
+    TokenType want[] = {
+        TOKEN_IDENT, TOKEN_PLUS_ASSIGN, TOKEN_INT_LIT, TOKEN_SEMICOLON,
+        TOKEN_IDENT, TOKEN_STAR_ASSIGN, TOKEN_INT_LIT, TOKEN_SEMICOLON,
+        TOKEN_IDENT, TOKEN_PERCENT_ASSIGN, TOKEN_INT_LIT, TOKEN_SEMICOLON,
+        TOKEN_IDENT, TOKEN_LPAREN, TOKEN_IDENT, TOKEN_RPAREN, TOKEN_SEMICOLON,
+        TOKEN_IDENT, TOKEN_DEC, TOKEN_SEMICOLON,
+        TOKEN_IDENT, TOKEN_SLASH_ASSIGN, TOKEN_INT_LIT, TOKEN_SEMICOLON,
+        TOKEN_EOF
+    };
+    expect_tokens("compound assignment, ++/--, block comments", src, want, sizeof(want) / sizeof(want[0]));
+}
+
+static void test_no_asi_after_operator(void) {
+    /* a newline after a binary operator does not end the statement */
+    const char *src = "x := a +\n b\n";
+    TokenType want[] = {
+        TOKEN_IDENT, TOKEN_COLON_ASSIGN, TOKEN_IDENT, TOKEN_PLUS, TOKEN_IDENT, TOKEN_SEMICOLON, TOKEN_EOF
+    };
+    expect_tokens("no semicolon after a trailing operator", src, want, sizeof(want) / sizeof(want[0]));
+}
+
+static void test_literals(void) {
+    const char *src = "0x1F 42 9223372036854775807 \"a\\n\\\"b\"";
     Lexer l;
-    lexer_init(&l, "test_ops.go", src, strlen(src));
-
-    assert(lexer_next_token(&l).type == TOKEN_IDENT);
-    assert(lexer_next_token(&l).type == TOKEN_COLON_ASSIGN);
-    assert(lexer_next_token(&l).type == TOKEN_IDENT);
-    assert(lexer_next_token(&l).type == TOKEN_PLUS);
-    assert(lexer_next_token(&l).type == TOKEN_IDENT);
-    assert(lexer_next_token(&l).type == TOKEN_STAR);
-    assert(lexer_next_token(&l).type == TOKEN_LPAREN);
-    assert(lexer_next_token(&l).type == TOKEN_IDENT);
-    assert(lexer_next_token(&l).type == TOKEN_MINUS);
-    Token num = lexer_next_token(&l);
-    assert(num.type == TOKEN_INT_LIT && num.int_val == 10);
-    assert(lexer_next_token(&l).type == TOKEN_RPAREN);
-    assert(lexer_next_token(&l).type == TOKEN_EQ_EQ);
-    assert(lexer_next_token(&l).type == TOKEN_INT_LIT);
-
-    printf("[PASS] test_operators\n");
+    lexer_init(&l, "literals", src, strlen(src));
+    Token t = lexer_next_token(&l);
+    assert(t.type == TOKEN_INT_LIT && t.int_val == 31);
+    t = lexer_next_token(&l);
+    assert(t.type == TOKEN_INT_LIT && t.int_val == 42);
+    t = lexer_next_token(&l);
+    assert(t.type == TOKEN_INT_LIT && t.int_val == INT64_MAX);
+    t = lexer_next_token(&l);
+    assert(t.type == TOKEN_STRING_LIT && t.length == 8);
+    printf("[PASS] literals\n");
 }
 
 int main(void) {
-    printf("Running Mini Go Lexer Unit Tests...\n");
-    test_keywords();
+    test_keywords_and_asi();
     test_operators();
-    printf("All lexer tests passed successfully!\n");
+    test_compound_assignment();
+    test_no_asi_after_operator();
+    test_literals();
+    printf("all lexer tests passed\n");
     return 0;
 }
