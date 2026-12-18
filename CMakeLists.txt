@@ -1,8 +1,6 @@
 cmake_minimum_required(VERSION 3.15)
-project(minigo C CXX)
+project(minigo CXX)
 
-set(CMAKE_C_STANDARD 11)
-set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -14,16 +12,17 @@ endif()
 
 include_directories(include)
 
-set(MINIGO_C_SOURCES
-    src/common.c
-    src/token.c
-    src/lexer.c
-    src/ast.c
-    src/parser.c
-    src/typecheck.c
+set(MINIGO_FRONT_SOURCES
+    src/common.cpp
+    src/token.cpp
+    src/lexer.cpp
+    src/ast.cpp
+    src/parser.cpp
+    src/typecheck.cpp
+    src/interp.cpp
 )
 
-set(MINIGO_CXX_SOURCES
+set(MINIGO_BACK_SOURCES
     src/tac.cpp
     src/cfg.cpp
     src/ssa.cpp
@@ -31,11 +30,14 @@ set(MINIGO_CXX_SOURCES
     src/codegen_ssa.cpp
 )
 
-add_library(minigo_lib STATIC ${MINIGO_C_SOURCES} ${MINIGO_CXX_SOURCES})
+add_library(minigo_lib STATIC ${MINIGO_FRONT_SOURCES} ${MINIGO_BACK_SOURCES})
 
 add_executable(minigo src/main.cpp)
 target_link_libraries(minigo PRIVATE minigo_lib)
+if(MINGW)
+    target_link_options(minigo PRIVATE -static -Wl,--stack,268435456)
+endif()
 
 # Tests
-add_executable(test_lexer tests/test_lexer.c)
+add_executable(test_lexer tests/test_lexer.cpp)
 target_link_libraries(test_lexer PRIVATE minigo_lib)

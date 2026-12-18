@@ -1,10 +1,6 @@
 #ifndef MINIGO_TYPECHECK_H
 #define MINIGO_TYPECHECK_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 #include "minigo/ast.h"
 
 typedef struct Symbol Symbol;
@@ -54,7 +50,6 @@ struct Symbol {
 typedef struct Scope {
     Symbol *symbols;
     struct Scope *parent;
-    bool is_function_scope;
 } Scope;
 
 typedef struct {
@@ -76,9 +71,5 @@ void typechecker_init(TypeChecker *tc, Arena *arena);
 /* Resolves names and types, annotates the AST (inferred_type, sym, field offsets,
  * call kinds) and reports every type error. Returns false if any error was found. */
 bool typecheck_program(TypeChecker *tc, ASTProgram *prog);
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* MINIGO_TYPECHECK_H */

@@ -1,19 +1,13 @@
 #ifndef MINIGO_AST_H
 #define MINIGO_AST_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 #include "minigo/common.h"
 #include "minigo/token.h"
 
 /* Filled in by the type checker (see typecheck.h). */
 struct Symbol;
 
-/* ------------------------------------------------------------------ */
-/* Types                                                               */
-/* ------------------------------------------------------------------ */
+/* Types */
 
 typedef enum {
     TYPE_KIND_VOID,
@@ -46,9 +40,7 @@ struct TypeNode {
     int layout_state;     /* 0 = not laid out, 1 = in progress, 2 = done */
 };
 
-/* ------------------------------------------------------------------ */
-/* Expressions                                                         */
-/* ------------------------------------------------------------------ */
+/* Expressions */
 
 typedef enum {
     EXPR_INT_LIT,
@@ -118,9 +110,7 @@ struct ASTExpr {
     };
 };
 
-/* ------------------------------------------------------------------ */
-/* Statements                                                          */
-/* ------------------------------------------------------------------ */
+/* Statements */
 
 typedef enum {
     STMT_BLOCK,
@@ -211,9 +201,7 @@ struct ASTStmt {
     };
 };
 
-/* ------------------------------------------------------------------ */
-/* Top-level declarations                                              */
-/* ------------------------------------------------------------------ */
+/* Top-level declarations */
 
 typedef struct {
     const char *name;
@@ -275,9 +263,5 @@ ASTStmt *stmt_new(Arena *arena, StmtKind kind, SourcePos pos);
 const char *type_to_string(const TypeNode *t);
 
 void ast_dump(const ASTProgram *prog, FILE *out);
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* MINIGO_AST_H */

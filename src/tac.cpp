@@ -17,7 +17,7 @@
 
 namespace minigo {
 
-const char *tac_op_name(TACOp op) {
+static const char *tac_op_name(TACOp op) {
     switch (op) {
         case TACOp::ASSIGN:           return "=";
         case TACOp::ADD:              return "+";
@@ -55,7 +55,7 @@ const char *tac_op_name(TACOp op) {
     return "?";
 }
 
-std::string quote_string(const std::string &bytes) {
+static std::string quote_string(const std::string &bytes) {
     std::string out = "\"";
     for (unsigned char c : bytes) {
         if (c == '\n') out += "\\n";
@@ -82,12 +82,6 @@ std::string TACOperand::to_string() const {
         case TACOperandKind::GLOBAL:    return "&" + name;
     }
     return "";
-}
-
-bool TACOperand::operator==(const TACOperand &other) const {
-    if (kind != other.kind) return false;
-    if (kind == TACOperandKind::CONST_INT) return int_val == other.int_val;
-    return name == other.name;
 }
 
 static std::string mem_ref(const TACOperand &base, int64_t off) {
@@ -208,8 +202,7 @@ std::string TACFunc::to_string() const {
     return o.str();
 }
 
-std::string TACProgram::to_string() const {
-    std::ostringstream o;
+void TACProgram::dump(std::ostream &o) const {
     for (const auto &g : globals) {
         o << "global " << g.label << " (" << g.source_name << "), " << g.size << " bytes\n";
     }
@@ -218,11 +211,6 @@ std::string TACProgram::to_string() const {
     }
     if (!globals.empty() || !strings.empty()) o << "\n";
     for (const auto &fn : funcs) o << fn.to_string() << "\n";
-    return o.str();
-}
-
-void TACProgram::dump(std::ostream &os) const {
-    os << to_string();
 }
 
 namespace {
@@ -251,7 +239,7 @@ public:
 
     Lowering(TACProgram &p, std::map<std::string, std::string> &sl) : prog(p), string_labels(sl) {}
 
-    /* ---------------- helpers ---------------- */
+    /* Helpers */
 
     TACOperand new_temp() { return TACOperand::make_temp("t" + std::to_string(temp_counter++)); }
 

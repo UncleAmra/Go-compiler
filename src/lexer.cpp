@@ -9,7 +9,6 @@ void lexer_init(Lexer *l, const char *filename, const char *source, size_t lengt
     l->line = 1;
     l->col = 1;
     l->last_emitted_type = TOKEN_ILLEGAL;
-    l->pending_auto_semicolon = false;
 }
 
 static char peek_char(const Lexer *l) {
@@ -38,7 +37,6 @@ static bool can_auto_insert_semicolon(TokenType type) {
     switch (type) {
         case TOKEN_IDENT:
         case TOKEN_INT_LIT:
-        case TOKEN_FLOAT_LIT:
         case TOKEN_STRING_LIT:
         case TOKEN_RETURN:
         case TOKEN_BREAK:
@@ -52,6 +50,17 @@ static bool can_auto_insert_semicolon(TokenType type) {
         default:
             return false;
     }
+}
+
+static Token auto_semicolon(Lexer *l, SourcePos pos) {
+    Token tok;
+    tok.type = TOKEN_SEMICOLON;
+    tok.start = ";";
+    tok.length = 1;
+    tok.pos = pos;
+    tok.is_auto_semicolon = true;
+    l->last_emitted_type = TOKEN_SEMICOLON;
+    return tok;
 }
 
 static TokenType lookup_keyword(const char *str, size_t len) {
@@ -80,32 +89,22 @@ Token lexer_next_token(Lexer *l) {
     while (l->cursor < l->length) {
         char c = peek_char(l);
 
-        /* Handle spaces and tabs */
         if (c == ' ' || c == '\t' || c == '\r') {
             advance_char(l);
             continue;
         }
 
-        /* Check for Go Automatic Semicolon Insertion upon newline */
+        /* Automatic semicolon insertion at the end of a line */
         if (c == '\n') {
             SourcePos pos = { l->filename, l->line, l->col };
             advance_char(l);
-            if (can_auto_insert_semicolon(l->last_emitted_type)) {
-                Token tok;
-                tok.type = TOKEN_SEMICOLON;
-                tok.start = ";";
-                tok.length = 1;
-                tok.pos = pos;
-                tok.is_auto_semicolon = true;
-                l->last_emitted_type = TOKEN_SEMICOLON;
-                return tok;
-            }
+            if (can_auto_insert_semicolon(l->last_emitted_type)) return auto_semicolon(l, pos);
             continue;
         }
 
         /* Comments */
         if (c == '/' && peek_next_char(l) == '/') {
-            /* Single-line comment: keep newline for ASI check */
+            /* the newline itself is left for semicolon insertion */
             while (l->cursor < l->length && peek_char(l) != '\n') {
                 advance_char(l);
             }
@@ -113,28 +112,20 @@ Token lexer_next_token(Lexer *l) {
         }
 
         if (c == '/' && peek_next_char(l) == '*') {
-            advance_char(l); // '/'
-            advance_char(l); // '*'
+            advance_char(l);
+            advance_char(l);
             bool has_newline = false;
             while (l->cursor < l->length) {
                 if (peek_char(l) == '\n') has_newline = true;
                 if (peek_char(l) == '*' && peek_next_char(l) == '/') {
-                    advance_char(l); // '*'
-                    advance_char(l); // '/'
+                    advance_char(l);
+                    advance_char(l);
                     break;
                 }
                 advance_char(l);
             }
-            if (has_newline && can_auto_insert_semicolon(l->last_emitted_type)) {
-                Token tok;
-                tok.type = TOKEN_SEMICOLON;
-                tok.start = ";";
-                tok.length = 1;
-                tok.pos = (SourcePos){ l->filename, l->line, l->col };
-                tok.is_auto_semicolon = true;
-                l->last_emitted_type = TOKEN_SEMICOLON;
-                return tok;
-            }
+            if (has_newline && can_auto_insert_semicolon(l->last_emitted_type))
+                return auto_semicolon(l, SourcePos{ l->filename, l->line, l->col });
             continue;
         }
 
@@ -143,18 +134,8 @@ Token lexer_next_token(Lexer *l) {
 
     SourcePos pos = { l->filename, l->line, l->col };
 
-    /* End of file handling */
     if (l->cursor >= l->length) {
-        if (can_auto_insert_semicolon(l->last_emitted_type)) {
-            Token tok;
-            tok.type = TOKEN_SEMICOLON;
-            tok.start = ";";
-            tok.length = 1;
-            tok.pos = pos;
-            tok.is_auto_semicolon = true;
-            l->last_emitted_type = TOKEN_SEMICOLON;
-            return tok;
-        }
+        if (can_auto_insert_semicolon(l->last_emitted_type)) return auto_semicolon(l, pos);
         Token tok;
         tok.type = TOKEN_EOF;
         tok.start = "";
@@ -254,7 +235,7 @@ Token lexer_next_token(Lexer *l) {
         return tok;
     }
 
-    /* Operators & punctuation */
+    /* Operators and punctuation */
     TokenType type = TOKEN_ILLEGAL;
     switch (c) {
         case '+':

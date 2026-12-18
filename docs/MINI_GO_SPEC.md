@@ -106,6 +106,8 @@ Binary operator precedence, from strongest to weakest (all left-associative):
   "missing return".
 - `break` and `continue` must be inside a loop.
 - A constant divisor of zero and a constant negative shift count are compile-time errors.
+- Integer constant expressions are evaluated exactly (on 128 bits) and folded; the result must fit
+  in `int`, so `1<<63 - 1` is accepted and `1<<63` is rejected (`constant ... overflows int`).
 - An expression statement must be a function call.
 
 ## 5. Dynamic semantics
@@ -135,3 +137,5 @@ Binary operator precedence, from strongest to weakest (all left-associative):
   them. (Go orders them by dependency.)
 - `new` is always the built-in and cannot be redeclared.
 - Memory is never freed (there is no garbage collector).
+- A named constant must itself fit in `int` (Go only checks this when the constant is used as an
+  `int`).

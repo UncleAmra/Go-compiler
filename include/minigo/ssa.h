@@ -11,9 +11,9 @@
 namespace minigo {
 
 struct SSAPhi {
-    std::string dest;                                 /* SSA variable name e.g. "x_2" */
-    std::string original_var;                         /* Base variable name e.g. "x" */
-    std::vector<std::pair<int, std::string>> incoming; /* (pred_block_id, ssa_version) */
+    std::string dest;                                  /* e.g. "x_2" */
+    std::string original_var;                          /* e.g. "x" */
+    std::vector<std::pair<int, std::string>> incoming; /* (predecessor block, version) */
 
     std::string to_string() const;
 };
@@ -33,8 +33,8 @@ struct SSABlock {
 
 struct SSAFunc {
     std::string name;
-    std::vector<std::string> params;      /* Original parameter names */
-    std::vector<std::string> ssa_params;  /* SSA versioned parameter names */
+    std::vector<std::string> params;
+    std::vector<std::string> ssa_params;  /* first version of each parameter */
     std::vector<SSABlock> blocks;
     int entry_block_id = 0;
 
@@ -48,11 +48,10 @@ struct SSAProgram {
     std::vector<TACString> strings;
     std::vector<TACGlobal> globals;
 
-    std::string to_string() const;
     void dump(std::ostream &os) const;
 };
 
-/* Converts CFG with dominator analysis into Static Single Assignment (SSA) form */
+/* Builds SSA form: phi placement at iterated dominance frontiers, then renaming. */
 SSAProgram convert_cfg_to_ssa(const CFGProgram &cfg_prog);
 
 } // namespace minigo

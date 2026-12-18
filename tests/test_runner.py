@@ -4,6 +4,8 @@
   run tests     examples/*.go and tests/run/*.go are compiled at -O0 and -O1, executed,
                 and their stdout compared with the .out file next to them. The expected
                 exit status is 0 unless the file contains a line "// expect-exit: N".
+                Each program is also run with the AST interpreter (-interp), which must
+                give the same output and exit status as the compiled program.
   error tests   tests/errors/*.go start with "// ERROR <line>: <message>". The compiler
                 must exit with status 1 and report <message> at that line.
   dump tests    every IR dump option must succeed on every example.
@@ -63,6 +65,15 @@ def run_tests(update):
         if ok and len(outputs) == 2 and outputs[0] != outputs[1]:
             failed.append(f"{name}: -O0 and -O1 outputs differ")
             ok = False
+        if ok:
+            r = run([COMPILER, "-interp", path])
+            got = text(r.stdout)
+            if r.returncode != want_code:
+                failed.append(f"{name} -interp: exit status {r.returncode}, want {want_code}\n{text(r.stderr)}")
+                ok = False
+            elif got != outputs[0]:
+                failed.append(f"{name} -interp: output differs from compiled program\n--- compiled\n{outputs[0]}--- interpreted\n{got}")
+                ok = False
         if ok and want is None:
             if update:
                 with open(out_path, "w", encoding="utf-8", newline="\n") as f:

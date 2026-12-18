@@ -6,7 +6,6 @@ const char *token_type_name(TokenType type) {
         case TOKEN_ILLEGAL:       return "ILLEGAL";
         case TOKEN_IDENT:         return "IDENT";
         case TOKEN_INT_LIT:       return "INT_LIT";
-        case TOKEN_FLOAT_LIT:     return "FLOAT_LIT";
         case TOKEN_STRING_LIT:    return "STRING_LIT";
 
         case TOKEN_PACKAGE:       return "package";

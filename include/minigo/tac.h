@@ -34,7 +34,6 @@ enum class TACOp {
     MEMCPY           /* copy imm bytes from address src2 to address src1 */
 };
 
-const char *tac_op_name(TACOp op);
 
 enum class TACOperandKind {
     NONE,
@@ -90,8 +89,6 @@ struct TACOperand {
     bool is_variable_or_temp() const { return is_var() || is_temp(); }
 
     std::string to_string() const;
-    bool operator==(const TACOperand &other) const;
-    bool operator!=(const TACOperand &other) const { return !(*this == other); }
 };
 
 struct TACInstr {
@@ -134,15 +131,11 @@ struct TACProgram {
     std::vector<TACString> strings;
     std::vector<TACGlobal> globals;
 
-    std::string to_string() const;
     void dump(std::ostream &os) const;
 };
 
 /* Lowers a type-checked AST program to three-address code. */
 TACProgram lower_ast_to_tac(const ASTProgram *ast);
-
-/* Shared by the IR printers: a printable form of a string literal. */
-std::string quote_string(const std::string &bytes);
 
 } // namespace minigo
 

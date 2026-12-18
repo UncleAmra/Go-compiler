@@ -8,21 +8,21 @@
 Each stage has a dump option (`-dump-tokens`, `-dump-ast`, `-dump-tac`, `-dump-cfg`,
 `-dump-ssa`, `-S`), so the output of every stage can be inspected separately.
 
-## Front end (C)
+## Front end (C++)
 
-**Memory.** All AST nodes, types and symbols are allocated in an arena (`common.c`) and freed
+**Memory.** All AST nodes, types and symbols are allocated in an arena (`common.cpp`) and freed
 together at the end.
 
-**Lexer** (`lexer.c`). A hand-written scanner. It implements Go's automatic semicolon insertion:
+**Lexer** (`lexer.cpp`). A hand-written scanner. It implements Go's automatic semicolon insertion:
 on a newline, a `;` token is produced if the previous token can end a statement. Integer
 literals are checked for overflow.
 
-**Parser** (`parser.c`). Recursive descent for declarations and statements, and precedence
+**Parser** (`parser.cpp`). Recursive descent for declarations and statements, and precedence
 climbing for binary operators (five levels, as in Go). Some constructs are rewritten in the
 parser: `if init; cond {}` becomes `{ init; if cond {} }`, so the scope of `init` is correct
 without any special case later. The parser reports the first syntax error and stops.
 
-**Type checker** (`typecheck.c`). It works in passes over the package: type names, then struct
+**Type checker** (`typecheck.cpp`). It works in passes over the package: type names, then struct
 layouts (field offsets, sizes, rejection of recursive value types), then function signatures,
 then globals, then function bodies. Scopes are a linked list of symbol tables: universe (`true`,
 `false`, `nil`, `print`, `println`, `len`), package, function, and blocks. The checker annotates
@@ -31,10 +31,17 @@ each field access to a field and offset, and classifies each call (user function
 ...). It also records two facts that the back end needs:
 
 - `Symbol.address_taken`, set when `&x` appears. The variable must then live in memory.
-- the values of constants, evaluated at compile time.
+- the values of constants, evaluated at compile time. Integer constant expressions are evaluated
+  exactly on 128 bits, checked to fit in `int`, and folded into literals in the AST.
 
 All errors are reported; an expression with an error gets type `NULL`, which suppresses errors
 that would only be consequences of the first one. Errors are printed sorted by position.
+
+**Interpreter** (`interp.cpp`, `-interp`). Runs the typed AST directly, without the back end. It is
+the big-step semantics of the language: `eval` for expressions, `exec` for statements (which
+returns normal / break / continue / return). Memory is a graph of reference-counted cells; a
+variable, a struct field and a `new(T)` object are each a cell, and a pointer is a reference to
+a cell. The test runner checks that it agrees with the compiled program on every test.
 
 ## Middle end (C++)
 

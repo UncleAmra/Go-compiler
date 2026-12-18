@@ -5,6 +5,16 @@
 
 namespace minigo {
 
+namespace {
+
+bool is_jump(const TACInstr &ins) {
+    return ins.op == TACOp::JUMP || ins.op == TACOp::JUMP_IF_ZERO || ins.op == TACOp::JUMP_IF_NOT_ZERO;
+}
+
+void compute_dominators_and_frontiers(CFGFunc &cfg_func);
+
+} // namespace
+
 bool BasicBlock::has_successor(int succ_id) const {
     for (int s : succs) {
         if (s == succ_id) return true;
@@ -65,16 +75,8 @@ std::string CFGFunc::to_string() const {
     return oss.str();
 }
 
-std::string CFGProgram::to_string() const {
-    std::ostringstream oss;
-    for (const auto &fn : funcs) {
-        oss << fn.to_string() << "\n";
-    }
-    return oss.str();
-}
-
 void CFGProgram::dump(std::ostream &os) const {
-    os << to_string();
+    for (const auto &fn : funcs) os << fn.to_string() << "\n";
 }
 
 CFGProgram build_cfg(const TACProgram &tac_prog) {
@@ -95,25 +97,14 @@ CFGProgram build_cfg(const TACProgram &tac_prog) {
         const auto &instrs = tfunc.instrs;
         size_t n = instrs.size();
 
-        /* Step 1: Identify leaders */
+        /* A block starts at the first instruction, at a label, and after a jump or return. */
         std::vector<bool> is_leader(n, false);
         is_leader[0] = true;
-
         for (size_t i = 0; i < n; ++i) {
-            const auto &ins = instrs[i];
-            if (ins.op == TACOp::LABEL) {
-                is_leader[i] = true;
-            } else if (ins.op == TACOp::JUMP ||
-                       ins.op == TACOp::JUMP_IF_ZERO ||
-                       ins.op == TACOp::JUMP_IF_NOT_ZERO ||
-                       ins.op == TACOp::RET) {
-                if (i + 1 < n) {
-                    is_leader[i + 1] = true;
-                }
-            }
+            if (instrs[i].op == TACOp::LABEL) is_leader[i] = true;
+            else if ((is_jump(instrs[i]) || instrs[i].op == TACOp::RET) && i + 1 < n) is_leader[i + 1] = true;
         }
 
-        /* Step 2: Form basic blocks */
         std::vector<BasicBlock> raw_blocks;
         std::map<std::string, int> label_to_block_id;
 
@@ -123,9 +114,7 @@ CFGProgram build_cfg(const TACProgram &tac_prog) {
             block.id = current_id++;
 
             size_t j = i + 1;
-            while (j < n && !is_leader[j]) {
-                j++;
-            }
+            while (j < n && !is_leader[j]) j++;
 
             for (size_t k = i; k < j; ++k) {
                 if (instrs[k].op == TACOp::LABEL) {
@@ -145,56 +134,24 @@ CFGProgram build_cfg(const TACProgram &tac_prog) {
             i = j;
         }
 
-        /* Step 3: Insert explicit fallthrough jumps between blocks */
-        for (size_t b = 0; b < raw_blocks.size(); ++b) {
+        /* Make every fall-through an explicit jump, so a block's successors are its jump targets. */
+        for (size_t b = 0; b + 1 < raw_blocks.size(); ++b) {
             auto &blk = raw_blocks[b];
-            std::string next_label = (b + 1 < raw_blocks.size()) ? raw_blocks[b + 1].label : "";
-
-            if (blk.instrs.empty()) {
-                if (!next_label.empty()) {
-                    TACInstr jmp_ins;
-                    jmp_ins.op = TACOp::JUMP;
-                    jmp_ins.dest = TACOperand::make_label(next_label);
-                    blk.instrs.push_back(jmp_ins);
-                }
-                continue;
-            }
-
-            const auto &last_ins = blk.instrs.back();
-            if (last_ins.op == TACOp::JUMP_IF_ZERO || last_ins.op == TACOp::JUMP_IF_NOT_ZERO) {
-                /* If conditional jump, fallthrough to next block */
-                if (!next_label.empty()) {
-                    TACInstr jmp_ins;
-                    jmp_ins.op = TACOp::JUMP;
-                    jmp_ins.dest = TACOperand::make_label(next_label);
-                    blk.instrs.push_back(jmp_ins);
-                }
-            } else if (last_ins.op != TACOp::JUMP && last_ins.op != TACOp::RET) {
-                /* Regular instructions falling through to next block */
-                if (!next_label.empty()) {
-                    TACInstr jmp_ins;
-                    jmp_ins.op = TACOp::JUMP;
-                    jmp_ins.dest = TACOperand::make_label(next_label);
-                    blk.instrs.push_back(jmp_ins);
-                }
+            bool falls_through = blk.instrs.empty() ||
+                                 (blk.instrs.back().op != TACOp::JUMP && blk.instrs.back().op != TACOp::RET);
+            if (falls_through) {
+                TACInstr jmp;
+                jmp.op = TACOp::JUMP;
+                jmp.dest = TACOperand::make_label(raw_blocks[b + 1].label);
+                blk.instrs.push_back(jmp);
             }
         }
 
-        /* Step 4: Construct edges */
         for (auto &blk : raw_blocks) {
             for (const auto &ins : blk.instrs) {
-                if (ins.op == TACOp::JUMP ||
-                    ins.op == TACOp::JUMP_IF_ZERO ||
-                    ins.op == TACOp::JUMP_IF_NOT_ZERO) {
-                    std::string target_label = ins.dest.to_string();
-                    auto it = label_to_block_id.find(target_label);
-                    if (it != label_to_block_id.end()) {
-                        int succ_id = it->second;
-                        if (!blk.has_successor(succ_id)) {
-                            blk.succs.push_back(succ_id);
-                        }
-                    }
-                }
+                if (!is_jump(ins)) continue;
+                auto it = label_to_block_id.find(ins.dest.to_string());
+                if (it != label_to_block_id.end() && !blk.has_successor(it->second)) blk.succs.push_back(it->second);
             }
         }
 
@@ -208,7 +165,7 @@ CFGProgram build_cfg(const TACProgram &tac_prog) {
             }
         }
 
-        /* Step 5: Filter unreachable blocks from B0 */
+        /* Keep only the blocks reachable from the entry, renumbered B0, B1, ... */
         std::set<int> reachable;
         std::queue<int> q;
         if (!raw_blocks.empty()) {
@@ -231,7 +188,6 @@ CFGProgram build_cfg(const TACProgram &tac_prog) {
             }
         }
 
-        /* Build clean reachable blocks with reindexed IDs */
         std::map<int, int> old_to_new;
         int new_id = 0;
         for (const auto &b : raw_blocks) {
@@ -254,9 +210,7 @@ CFGProgram build_cfg(const TACProgram &tac_prog) {
             }
 
             for (auto ins : b.instrs) {
-                if (ins.op == TACOp::JUMP ||
-                    ins.op == TACOp::JUMP_IF_ZERO ||
-                    ins.op == TACOp::JUMP_IF_NOT_ZERO) {
+                if (is_jump(ins)) {
                     auto it = label_to_block_id.find(ins.dest.to_string());
                     if (it != label_to_block_id.end() && reachable.count(it->second)) {
                         ins.dest = TACOperand::make_label("B" + std::to_string(old_to_new[it->second]));
@@ -275,6 +229,8 @@ CFGProgram build_cfg(const TACProgram &tac_prog) {
     return cfg_prog;
 }
 
+namespace {
+
 void compute_dominators_and_frontiers(CFGFunc &cfg_func) {
     if (cfg_func.blocks.empty()) return;
 
@@ -284,7 +240,8 @@ void compute_dominators_and_frontiers(CFGFunc &cfg_func) {
         all_blocks.insert(cfg_func.blocks[i].id);
     }
 
-    /* Step 1: Compute dominators */
+    /* Dom(entry) = {entry}, Dom(n) = {n} + intersection of Dom(p) over predecessors p,
+     * iterated from Dom(n) = all blocks until nothing changes. */
     cfg_func.blocks[0].dominators.clear();
     cfg_func.blocks[0].dominators.insert(cfg_func.blocks[0].id);
 
@@ -322,10 +279,8 @@ void compute_dominators_and_frontiers(CFGFunc &cfg_func) {
         }
     }
 
-    /* Step 2: Compute immediate dominator (idom)
-     * For any block B != entry, dominators form a strict linear chain:
-     * entry dom ... dom idom(B) dom B.
-     * Thus, idom(B) is the unique strict dominator with the maximum |Dom(d)|. */
+    /* The strict dominators of a block form a chain entry dom ... dom idom(b), so the
+     * immediate dominator is the strict dominator with the largest dominator set. */
     cfg_func.blocks[0].idom = -1;
     for (size_t i = 1; i < n; ++i) {
         auto &b = cfg_func.blocks[i];
@@ -352,7 +307,8 @@ void compute_dominators_and_frontiers(CFGFunc &cfg_func) {
         }
     }
 
-    /* Step 3: Compute Dominance Frontiers */
+    /* Dominance frontiers (Cooper, Harvey, Kennedy): from each predecessor of a join
+     * block, walk up the dominator tree until the join block's idom. */
     for (size_t i = 0; i < n; ++i) {
         const auto &b = cfg_func.blocks[i];
         if (b.preds.size() >= 2) {
@@ -368,5 +324,7 @@ void compute_dominators_and_frontiers(CFGFunc &cfg_func) {
         }
     }
 }
+
+} // namespace
 
 } // namespace minigo

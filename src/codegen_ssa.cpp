@@ -60,9 +60,7 @@ bool is_jump(const TACInstr &ins) {
     return ins.op == TACOp::JUMP || ins.op == TACOp::JUMP_IF_ZERO || ins.op == TACOp::JUMP_IF_NOT_ZERO;
 }
 
-/* ------------------------------------------------------------------ */
-/* Out-of-SSA translation                                              */
-/* ------------------------------------------------------------------ */
+/* Out-of-SSA translation */
 
 std::vector<TACInstr> parallel_copy(const std::vector<std::pair<std::string, std::string>> &copies,
                                     int &tmp_counter) {
@@ -151,14 +149,11 @@ SSAFunc eliminate_phi_nodes(const SSAFunc &src) {
     return func;
 }
 
-/* ------------------------------------------------------------------ */
-/* Function code generation                                            */
-/* ------------------------------------------------------------------ */
+/* Function code generation */
 
 class FuncGen {
 public:
     const SSAFunc &func;
-    const CodegenOptions &opts;
     Abi abi;
     std::ostream &out;
     std::map<std::string, int> slots;
@@ -166,7 +161,7 @@ public:
     bool need_nil = false, need_div = false, need_shift = false;
 
     FuncGen(const SSAFunc &f, const CodegenOptions &o, std::ostream &os)
-        : func(f), opts(o), abi(o.is_windows_target), out(os) {}
+        : func(f), abi(o.is_windows_target), out(os) {}
 
     std::string fresh_label() { return ".Lmg_" + func.name + "_k" + std::to_string(local_label++); }
     std::string nil_label() const { return ".Lmg_" + func.name + "_nil"; }
@@ -188,9 +183,7 @@ public:
                 break;
             case TACOperandKind::VAR:
             case TACOperandKind::TEMP:
-                out << "    movq " << slot(op.name) << ", " << reg;
-                if (opts.verbose_comments) out << "\t# " << op.name;
-                out << "\n";
+                out << "    movq " << slot(op.name) << ", " << reg << "\t# " << op.name << "\n";
                 break;
             case TACOperandKind::STRING:
             case TACOperandKind::GLOBAL:
@@ -217,9 +210,7 @@ public:
 
     void store(const TACOperand &dest, const char *reg) {
         if (!dest.is_variable_or_temp()) return;
-        out << "    movq " << reg << ", " << slot(dest.name);
-        if (opts.verbose_comments) out << "\t# " << dest.name;
-        out << "\n";
+        out << "    movq " << reg << ", " << slot(dest.name) << "\t# " << dest.name << "\n";
     }
 
     /* Loads an address operand into reg and panics if it is nil. */
@@ -518,9 +509,7 @@ public:
     }
 };
 
-/* ------------------------------------------------------------------ */
-/* Runtime support (emitted once per program)                          */
-/* ------------------------------------------------------------------ */
+/* Runtime support (emitted once per program) */
 
 std::string asm_string(const std::string &bytes) {
     std::string s = "\"";

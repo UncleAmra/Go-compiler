@@ -16,6 +16,15 @@ namespace minigo {
 
 namespace {
 
+struct OptimizationStats {
+    int constants_folded = 0;
+    int instructions_eliminated = 0;
+    int branches_folded = 0;
+    int phi_nodes_eliminated = 0;
+    int blocks_removed = 0;
+    int copies_propagated = 0;
+};
+
 bool fold_binary(TACOp op, int64_t a, int64_t b, int64_t &res) {
     uint64_t x = (uint64_t)a, y = (uint64_t)b;
     switch (op) {
@@ -59,8 +68,6 @@ int block_id_of_label(const std::string &label) {
     if (label.size() > 1 && label[0] == 'B') return std::atoi(label.c_str() + 1);
     return -1;
 }
-
-} // namespace
 
 bool pass_constant_folding(SSAFunc &func, OptimizationStats &stats) {
     bool changed = false;
@@ -365,6 +372,8 @@ void optimize_function(SSAFunc &func, OptimizationStats &stats) {
         if (!progress) break;
     }
 }
+
+} // namespace
 
 void optimize_program(SSAProgram &prog, bool verbose, std::ostream &log_out) {
     if (verbose) {

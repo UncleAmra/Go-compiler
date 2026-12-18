@@ -4,7 +4,7 @@ int g_error_count = 0;
 
 void arena_init(Arena *arena, size_t chunk_size) {
     if (chunk_size < 4096) {
-        chunk_size = 64 * 1024; /* 64 KB default */
+        chunk_size = 64 * 1024;
     }
     arena->chunk_size = chunk_size;
     arena->first = NULL;
@@ -14,7 +14,7 @@ void arena_init(Arena *arena, size_t chunk_size) {
 static ArenaChunk *arena_alloc_chunk(size_t capacity) {
     ArenaChunk *chunk = (ArenaChunk *)malloc(sizeof(ArenaChunk) + capacity);
     if (!chunk) {
-        fprintf(stderr, "Fatal error: Out of memory in Arena allocator!\n");
+        fprintf(stderr, "minigo: out of memory\n");
         exit(1);
     }
     chunk->next = NULL;
@@ -24,7 +24,6 @@ static ArenaChunk *arena_alloc_chunk(size_t capacity) {
 }
 
 void *arena_alloc(Arena *arena, size_t size) {
-    /* 8-byte alignment */
     size = (size + 7) & ~((size_t)7);
 
     if (!arena->current || arena->current->used + size > arena->current->capacity) {
@@ -168,12 +167,5 @@ void report_error(SourcePos pos, const char *fmt, ...) {
     va_list args;
     va_start(args, fmt);
     emit_diag(pos, "error", fmt, args);
-    va_end(args);
-}
-
-void report_warning(SourcePos pos, const char *fmt, ...) {
-    va_list args;
-    va_start(args, fmt);
-    emit_diag(pos, "warning", fmt, args);
     va_end(args);
 }

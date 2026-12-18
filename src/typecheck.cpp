@@ -18,30 +18,21 @@ static void error_at(TypeChecker *tc, SourcePos pos, const char *fmt, ...) {
     tc->has_error = true;
 }
 
-/* ------------------------------------------------------------------ */
-/* Scopes                                                              */
-/* ------------------------------------------------------------------ */
+/* Scopes */
 
-static void scope_push(TypeChecker *tc, bool is_function_scope) {
+static void scope_push(TypeChecker *tc) {
     Scope *s = (Scope *)arena_alloc(tc->arena, sizeof(Scope));
     s->symbols = NULL;
     s->parent = tc->current_scope;
-    s->is_function_scope = is_function_scope;
     tc->current_scope = s;
 }
 
-/* Collects unused locals of the scope in source order and reports them. */
+/* Leaves a scope and reports its unused locals (diagnostics are sorted later). */
 static void scope_pop(TypeChecker *tc) {
     Scope *s = tc->current_scope;
-    Symbol *unused[256];
-    size_t n = 0;
     for (Symbol *sym = s->symbols; sym; sym = sym->next) {
-        if (sym->kind == SYM_VAR && !sym->is_global && !sym->is_param && !sym->used && n < 256) {
-            unused[n++] = sym;
-        }
-    }
-    for (size_t i = n; i > 0; i--) {
-        error_at(tc, unused[i - 1]->pos, "declared and not used: %s", unused[i - 1]->name);
+        if (sym->kind == SYM_VAR && !sym->is_global && !sym->is_param && !sym->used)
+            error_at(tc, sym->pos, "declared and not used: %s", sym->name);
     }
     tc->current_scope = s->parent;
 }
@@ -82,9 +73,7 @@ static bool is_blank(const char *name) {
     return name[0] == '_' && name[1] == '\0';
 }
 
-/* ------------------------------------------------------------------ */
-/* Types                                                               */
-/* ------------------------------------------------------------------ */
+/* Types */
 
 static bool same_type(const TypeNode *a, const TypeNode *b) {
     if (a == b) return true;
@@ -160,13 +149,7 @@ static void layout_struct(TypeChecker *tc, TypeNode *st) {
     st->layout_state = 2;
 }
 
-static int64_t type_size(const TypeNode *t) {
-    return (t && t->kind == TYPE_KIND_STRUCT) ? t->size : 8;
-}
-
-/* ------------------------------------------------------------------ */
-/* Constant expressions                                                */
-/* ------------------------------------------------------------------ */
+/* Constant expressions */
 
 typedef struct {
     int64_t i;
@@ -175,10 +158,23 @@ typedef struct {
     bool is_string;
 } ConstVal;
 
+__extension__ typedef __int128 wide_t;
+static bool eval_const_wide(const ASTExpr *e, wide_t *out, bool *too_big);
+
 /* Evaluates a constant expression (literals, constants and operators on them).
  * Must be called after the expression has been type checked. */
 static bool eval_const(TypeChecker *tc, const ASTExpr *e, ConstVal *out) {
     if (!e) return false;
+    if (e->kind == EXPR_UNARY || e->kind == EXPR_BINARY) {
+        /* integer and boolean operators: exact evaluation (see eval_const_wide) */
+        wide_t w = 0;
+        bool too_big = false;
+        if (eval_const_wide(e, &w, &too_big) && !too_big && w >= INT64_MIN && w <= INT64_MAX) {
+            out->i = (int64_t)w;
+            out->is_string = false;
+            return true;
+        }
+    }
     switch (e->kind) {
         case EXPR_INT_LIT:
             out->i = e->int_val; out->is_string = false;
@@ -270,9 +266,7 @@ static bool eval_const(TypeChecker *tc, const ASTExpr *e, ConstVal *out) {
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* Expressions                                                         */
-/* ------------------------------------------------------------------ */
+/* Expressions */
 
 static TypeNode *check_expr(TypeChecker *tc, ASTExpr *e);
 static TypeNode *check_call(TypeChecker *tc, ASTExpr *e);
@@ -742,9 +736,7 @@ static TypeNode *check_call(TypeChecker *tc, ASTExpr *e) {
     return sym->type;
 }
 
-/* ------------------------------------------------------------------ */
-/* Statements                                                          */
-/* ------------------------------------------------------------------ */
+/* Statements */
 
 static void check_stmt(TypeChecker *tc, ASTStmt *s);
 
@@ -755,7 +747,7 @@ static void check_block_stmts(TypeChecker *tc, ASTStmt *block) {
 }
 
 static void check_scoped_block(TypeChecker *tc, ASTStmt *block) {
-    scope_push(tc, false);
+    scope_push(tc);
     check_block_stmts(tc, block);
     scope_pop(tc);
 }
@@ -993,7 +985,7 @@ static void check_stmt(TypeChecker *tc, ASTStmt *s) {
         }
 
         case STMT_FOR: {
-            scope_push(tc, false);
+            scope_push(tc);
             if (s->for_stmt.init) check_stmt(tc, s->for_stmt.init);
             if (s->for_stmt.cond) {
                 TypeNode *ct = check_value(tc, s->for_stmt.cond);
@@ -1025,9 +1017,7 @@ static void check_stmt(TypeChecker *tc, ASTStmt *s) {
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* Terminating statements (Go spec) for "missing return"               */
-/* ------------------------------------------------------------------ */
+/* Terminating statements (Go spec) for "missing return" */
 
 static bool has_break(const ASTStmt *s) {
     if (!s) return false;
@@ -1061,9 +1051,7 @@ static bool is_terminating(const ASTStmt *s) {
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* Program                                                             */
-/* ------------------------------------------------------------------ */
+/* Program */
 
 void typechecker_init(TypeChecker *tc, Arena *arena) {
     memset(tc, 0, sizeof(*tc));
@@ -1075,7 +1063,7 @@ void typechecker_init(TypeChecker *tc, Arena *arena) {
     tc->type_nil = type_new_primitive(arena, TYPE_KIND_NIL, "nil");
 
     /* Universe scope: predeclared identifiers */
-    scope_push(tc, false);
+    scope_push(tc);
     SourcePos none = { "<builtin>", 0, 0 };
     Symbol *s;
     s = declare(tc, "true", SYM_CONST, tc->type_bool, none);  s->const_int = 1;
@@ -1086,7 +1074,7 @@ void typechecker_init(TypeChecker *tc, Arena *arena) {
     s = declare(tc, "len", SYM_BUILTIN, NULL, none);     s->builtin = BUILTIN_LEN;
 
     /* Package scope */
-    scope_push(tc, false);
+    scope_push(tc);
     tc->global_scope = tc->current_scope;
 }
 
@@ -1095,7 +1083,7 @@ static void check_function(TypeChecker *tc, ASTDecl *d) {
     tc->current_return = fd->return_type ? fd->return_type : tc->type_void;
     tc->loop_depth = 0;
 
-    scope_push(tc, true);
+    scope_push(tc);
     fd->param_syms = (struct Symbol **)arena_alloc(tc->arena, (fd->param_count ? fd->param_count : 1) * sizeof(Symbol *));
     for (size_t i = 0; i < fd->param_count; i++) {
         ParamDef *pd = &fd->params[i];
@@ -1113,6 +1101,154 @@ static void check_function(TypeChecker *tc, ASTDecl *d) {
 
     if (tc->current_return->kind != TYPE_KIND_VOID && !is_terminating(fd->body)) {
         error_at(tc, d->pos, "missing return at end of function %s", fd->name);
+    }
+}
+
+/* Representability of integer constants */
+
+/* In Go, constant expressions are evaluated exactly and only the final value has
+ * to fit in its type: 1<<63 - 1 is a valid int, 1<<63 is not. eval_const above
+ * wraps around on 64 bits, so it cannot see the difference. This second evaluator
+ * works on 128 bits and reports when the exact value leaves that range. */
+__extension__ typedef unsigned __int128 uwide_t;
+
+static bool eval_const_wide(const ASTExpr *e, wide_t *out, bool *too_big) {
+    switch (e->kind) {
+        case EXPR_INT_LIT: *out = e->int_val; return true;
+        case EXPR_IDENT:
+            if (!e->sym || e->sym->kind != SYM_CONST) return false;
+            if (!is_kind(e->sym->type, TYPE_KIND_INT) && !is_kind(e->sym->type, TYPE_KIND_BOOL)) return false;
+            *out = e->sym->const_int;
+            return true;
+        case EXPR_UNARY: {
+            wide_t a;
+            if (!eval_const_wide(e->unary.operand, &a, too_big)) return false;
+            switch (e->unary.op) {
+                case TOKEN_MINUS:       *out = -a; return true;
+                case TOKEN_PLUS:        *out = a; return true;
+                case TOKEN_CARET:       *out = ~a; return true;
+                case TOKEN_EXCLAMATION: *out = !a; return true;
+                default: return false;
+            }
+        }
+        case EXPR_BINARY: {
+            wide_t a, b;
+            if (!eval_const_wide(e->binary.left, &a, too_big)) return false;
+            if (!eval_const_wide(e->binary.right, &b, too_big)) return false;
+            switch (e->binary.op) {
+                case TOKEN_PLUS:  if (__builtin_add_overflow(a, b, out)) *too_big = true; return true;
+                case TOKEN_MINUS: if (__builtin_sub_overflow(a, b, out)) *too_big = true; return true;
+                case TOKEN_STAR:  if (__builtin_mul_overflow(a, b, out)) *too_big = true; return true;
+                case TOKEN_SLASH:   if (b == 0) return false; *out = a / b; return true;
+                case TOKEN_PERCENT: if (b == 0) return false; *out = a % b; return true;
+                case TOKEN_AMP:   *out = a & b; return true;
+                case TOKEN_PIPE:  *out = a | b; return true;
+                case TOKEN_CARET: *out = a ^ b; return true;
+                case TOKEN_SHL:
+                    if (b < 0) return false;
+                    if (a != 0 && (b >= 126 || (a > 0 ? a : -a) > ((wide_t)1 << (126 - (int)b)))) *too_big = true;
+                    else *out = a << (int)b;
+                    return true;
+                case TOKEN_SHR:
+                    if (b < 0) return false;
+                    *out = b >= 127 ? (a < 0 ? -1 : 0) : a >> (int)b;
+                    return true;
+                case TOKEN_EQ_EQ:   *out = a == b; return true;
+                case TOKEN_NOT_EQ:  *out = a != b; return true;
+                case TOKEN_LT:      *out = a < b;  return true;
+                case TOKEN_LE:      *out = a <= b; return true;
+                case TOKEN_GT:      *out = a > b;  return true;
+                case TOKEN_GE:      *out = a >= b; return true;
+                case TOKEN_AND_AND: *out = a && b; return true;
+                case TOKEN_OR_OR:   *out = a || b; return true;
+                default: return false;
+            }
+        }
+        default: return false;
+    }
+}
+
+static const char *wide_to_string(wide_t v) {
+    static char buf[64];
+    char tmp[64];
+    int n = 0;
+    bool neg = v < 0;
+    uwide_t u = neg ? -(uwide_t)v : (uwide_t)v;
+    do { tmp[n++] = (char)('0' + (int)(u % 10)); u /= 10; } while (u);
+    int k = 0;
+    if (neg) buf[k++] = '-';
+    while (n) buf[k++] = tmp[--n];
+    buf[k] = '\0';
+    return buf;
+}
+
+static void check_const_ranges_expr(TypeChecker *tc, ASTExpr *e);
+
+/* Walks an expression. Every maximal constant integer sub-expression must fit in
+ * int; when it does, it is folded in place into an integer literal, so the back
+ * ends (which compute on 64 bits) see the exact value. */
+static void check_const_ranges_expr(TypeChecker *tc, ASTExpr *e) {
+    if (!e) return;
+    if ((e->kind == EXPR_BINARY || e->kind == EXPR_UNARY) && is_kind(e->inferred_type, TYPE_KIND_INT)) {
+        wide_t v = 0;
+        bool too_big = false;
+        if (eval_const_wide(e, &v, &too_big)) {
+            if (too_big) error_at(tc, e->pos, "constant expression overflows int");
+            else if (v > INT64_MAX || v < INT64_MIN)
+                error_at(tc, e->pos, "constant %s overflows int", wide_to_string(v));
+            else {
+                e->kind = EXPR_INT_LIT;
+                e->int_val = (int64_t)v;
+            }
+            return;
+        }
+    }
+    switch (e->kind) {
+        case EXPR_BINARY:
+            check_const_ranges_expr(tc, e->binary.left);
+            check_const_ranges_expr(tc, e->binary.right);
+            break;
+        case EXPR_UNARY: check_const_ranges_expr(tc, e->unary.operand); break;
+        case EXPR_SELECTOR: check_const_ranges_expr(tc, e->selector.target); break;
+        case EXPR_CALL:
+            for (size_t i = 0; i < e->call.arg_count; i++) check_const_ranges_expr(tc, e->call.args[i]);
+            break;
+        default: break;
+    }
+}
+
+static void check_const_ranges_stmt(TypeChecker *tc, const ASTStmt *s) {
+    if (!s) return;
+    switch (s->kind) {
+        case STMT_BLOCK:
+            for (size_t i = 0; i < s->block.count; i++) check_const_ranges_stmt(tc, s->block.stmts[i]);
+            break;
+        case STMT_EXPR: check_const_ranges_expr(tc, s->expr_stmt); break;
+        case STMT_VAR_DECL:
+            for (size_t i = 0; i < s->var_decl.value_count; i++) check_const_ranges_expr(tc, s->var_decl.values[i]);
+            break;
+        case STMT_SHORT_VAR_DECL:
+            for (size_t i = 0; i < s->short_var_decl.value_count; i++)
+                check_const_ranges_expr(tc, s->short_var_decl.values[i]);
+            break;
+        case STMT_ASSIGN:
+            for (size_t i = 0; i < s->assign.lhs_count; i++) check_const_ranges_expr(tc, s->assign.lhs[i]);
+            for (size_t i = 0; i < s->assign.rhs_count; i++) check_const_ranges_expr(tc, s->assign.rhs[i]);
+            break;
+        case STMT_INC_DEC: check_const_ranges_expr(tc, s->inc_dec.target); break;
+        case STMT_RETURN: check_const_ranges_expr(tc, s->ret.value); break;
+        case STMT_IF:
+            check_const_ranges_expr(tc, s->if_stmt.cond);
+            check_const_ranges_stmt(tc, s->if_stmt.then_branch);
+            check_const_ranges_stmt(tc, s->if_stmt.else_branch);
+            break;
+        case STMT_FOR:
+            check_const_ranges_stmt(tc, s->for_stmt.init);
+            check_const_ranges_expr(tc, s->for_stmt.cond);
+            check_const_ranges_stmt(tc, s->for_stmt.post);
+            check_const_ranges_stmt(tc, s->for_stmt.body);
+            break;
+        default: break;
     }
 }
 
@@ -1196,6 +1332,14 @@ bool typecheck_program(TypeChecker *tc, ASTProgram *prog) {
             error_at(tc, prog->imports[i].pos, "\"%s\" imported and not used", prog->imports[i].path);
         }
     }
-    (void)type_size;
+    /* Pass 6: integer constants must be representable as int */
+    if (!tc->has_error) {
+        for (size_t i = 0; i < prog->decl_count; i++) {
+            ASTDecl *d = prog->decls[i];
+            if (d->kind == DECL_FUNC) check_const_ranges_stmt(tc, d->func.body);
+            else if (d->kind == DECL_VAR)
+                for (size_t k = 0; k < d->var.value_count; k++) check_const_ranges_expr(tc, d->var.values[k]);
+        }
+    }
     return !tc->has_error;
 }

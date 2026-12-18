@@ -1,9 +1,9 @@
 #include "minigo/ssa.h"
+#include <map>
+#include <queue>
+#include <set>
 #include <sstream>
 #include <stack>
-#include <map>
-#include <set>
-#include <queue>
 
 namespace minigo {
 
@@ -77,16 +77,8 @@ std::string SSAFunc::to_string() const {
     return oss.str();
 }
 
-std::string SSAProgram::to_string() const {
-    std::ostringstream oss;
-    for (const auto &fn : funcs) {
-        oss << fn.to_string() << "\n";
-    }
-    return oss.str();
-}
-
 void SSAProgram::dump(std::ostream &os) const {
-    os << to_string();
+    for (const auto &fn : funcs) os << fn.to_string() << "\n";
 }
 
 namespace {
@@ -108,8 +100,8 @@ struct SSAGenContext {
     std::string curr_version(const std::string &var) {
         auto &st = var_stacks[var];
         if (st.empty()) {
-            /* Read before any definition on this path (only phi inputs whose value is
-             * never used, e.g. a variable declared inside a loop body). */
+            /* No definition on this path: only happens for phi inputs whose value is
+             * never used, e.g. a variable declared inside a loop body. */
             return var + "_undef";
         }
         return st.top();
@@ -118,6 +110,7 @@ struct SSAGenContext {
     SSAGenContext(const CFGFunc &c) : cfg(c) {}
 };
 
+/* Renaming (Cytron et al.): walk the dominator tree keeping a stack of versions per variable. */
 void rename_block_dfs(SSAGenContext &ctx, int block_id) {
     const BasicBlock *cblock = ctx.cfg.get_block(block_id);
     SSABlock *sblock = ctx.ssa_func.get_block(block_id);
@@ -125,56 +118,33 @@ void rename_block_dfs(SSAGenContext &ctx, int block_id) {
 
     std::vector<std::string> pushed_vars;
 
-    /* 1. Generate new versions for phi destinations */
     for (auto &phi : sblock->phis) {
-        std::string new_v = ctx.gen_version(phi.original_var);
-        phi.dest = new_v;
+        phi.dest = ctx.gen_version(phi.original_var);
         pushed_vars.push_back(phi.original_var);
     }
 
-    /* 2. Rename operands and destinations in instructions */
     for (auto &ins : sblock->instrs) {
-        /* Operands: use current versions */
-        if (ins.src1.is_variable_or_temp()) {
-            ins.src1.name = ctx.curr_version(ins.src1.name);
-        }
-        if (ins.src2.is_variable_or_temp()) {
-            ins.src2.name = ctx.curr_version(ins.src2.name);
-        }
+        if (ins.src1.is_variable_or_temp()) ins.src1.name = ctx.curr_version(ins.src1.name);
+        if (ins.src2.is_variable_or_temp()) ins.src2.name = ctx.curr_version(ins.src2.name);
         for (auto &arg : ins.args) {
-            if (arg.is_variable_or_temp()) {
-                arg.name = ctx.curr_version(arg.name);
-            }
+            if (arg.is_variable_or_temp()) arg.name = ctx.curr_version(arg.name);
         }
-
-        /* Destination: define a new version (unless PARAM or JUMP/RET/PRINT) */
+        /* PARAM keeps its name: parameters got their first version at function entry. */
         if (ins.dest.is_variable_or_temp() && ins.op != TACOp::PARAM) {
-            std::string orig_name = ins.dest.name;
-            std::string new_v = ctx.gen_version(orig_name);
-            ins.dest.name = new_v;
-            pushed_vars.push_back(orig_name);
+            pushed_vars.push_back(ins.dest.name);
+            ins.dest.name = ctx.gen_version(ins.dest.name);
         }
     }
 
-    /* 3. Update incoming arguments for phi-nodes in successor blocks */
     for (int succ_id : sblock->succs) {
         SSABlock *succ_block = ctx.ssa_func.get_block(succ_id);
         if (!succ_block) continue;
-        for (auto &phi : succ_block->phis) {
-            std::string cur_val = ctx.curr_version(phi.original_var);
-            phi.incoming.push_back({block_id, cur_val});
-        }
+        for (auto &phi : succ_block->phis) phi.incoming.push_back({block_id, ctx.curr_version(phi.original_var)});
     }
 
-    /* 4. Recursively visit children in the dominator tree */
-    for (int child_id : cblock->dom_children) {
-        rename_block_dfs(ctx, child_id);
-    }
+    for (int child_id : cblock->dom_children) rename_block_dfs(ctx, child_id);
 
-    /* 5. Pop pushed versions on exit */
-    for (const auto &v : pushed_vars) {
-        ctx.var_stacks[v].pop();
-    }
+    for (const auto &v : pushed_vars) ctx.var_stacks[v].pop();
 }
 
 } // anonymous namespace
@@ -198,7 +168,6 @@ SSAProgram convert_cfg_to_ssa(const CFGProgram &cfg_prog) {
         ctx.ssa_func.params = cfunc.params;
         ctx.ssa_func.entry_block_id = cfunc.entry_block_id;
 
-        /* Initialize SSA blocks mirroring CFG blocks */
         for (const auto &cb : cfunc.blocks) {
             SSABlock sb;
             sb.id = cb.id;
@@ -209,11 +178,10 @@ SSAProgram convert_cfg_to_ssa(const CFGProgram &cfg_prog) {
             ctx.ssa_func.blocks.push_back(sb);
         }
 
-        /* Step 1: Collect all variable and temporary names and their definition blocks */
+        /* Every name, and the blocks that define it (parameters are defined in the entry). */
         std::set<std::string> all_vars;
         std::map<std::string, std::set<int>> defs;
 
-        /* Parameters are defined in entry block 0 */
         for (const auto &p : cfunc.params) {
             all_vars.insert(p);
             defs[p].insert(0);
@@ -233,7 +201,8 @@ SSAProgram convert_cfg_to_ssa(const CFGProgram &cfg_prog) {
             }
         }
 
-        /* Step 2: Insert Phi-nodes at Dominance Frontiers (Semi-Pruned SSA) */
+        /* Phi placement at the iterated dominance frontier of the defining blocks. Names
+         * defined in a single block never need a phi (semi-pruned SSA). */
         for (const auto &v : all_vars) {
             if (defs[v].size() <= 1) continue;
 
@@ -269,13 +238,7 @@ SSAProgram convert_cfg_to_ssa(const CFGProgram &cfg_prog) {
             }
         }
 
-        /* Step 3: Handle Parameters at function entry */
-        for (const auto &p : cfunc.params) {
-            std::string ver = ctx.gen_version(p);
-            ctx.ssa_func.ssa_params.push_back(ver);
-        }
-
-        /* Step 4: Renaming through Dominator Tree DFS */
+        for (const auto &p : cfunc.params) ctx.ssa_func.ssa_params.push_back(ctx.gen_version(p));
         rename_block_dfs(ctx, 0);
 
         ssa_prog.funcs.push_back(ctx.ssa_func);

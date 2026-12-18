@@ -9,15 +9,14 @@ namespace minigo {
 
 struct CodegenOptions {
     bool is_windows_target = true;
-    bool verbose_comments = true;
 };
 
-/* Emits valid x86-64 assembly text from the SSA Program */
+/* Writes the x86-64 assembly (AT&T syntax) of the program, runtime included. */
 bool generate_x86_assembly(const SSAProgram &ssa_prog,
                            std::ostream &out,
                            const CodegenOptions &opts = CodegenOptions());
 
-/* Generates assembly directly to a file path */
+/* Same, into a file. Returns false if the file cannot be written. */
 bool generate_x86_assembly_file(const SSAProgram &ssa_prog,
                                 const std::string &filepath,
                                 const CodegenOptions &opts = CodegenOptions());

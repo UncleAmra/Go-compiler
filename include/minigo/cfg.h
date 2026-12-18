@@ -17,7 +17,7 @@ struct BasicBlock {
     std::vector<int> preds;
     std::vector<int> succs;
 
-    /* Dominator information */
+    /* dominator information */
     int idom = -1;
     std::vector<int> dom_children;
     std::set<int> dom_frontier;
@@ -44,15 +44,11 @@ struct CFGProgram {
     std::vector<TACString> strings;
     std::vector<TACGlobal> globals;
 
-    std::string to_string() const;
     void dump(std::ostream &os) const;
 };
 
-/* Builds Control Flow Graphs from TAC functions */
+/* Splits each function into basic blocks and computes dominators and dominance frontiers. */
 CFGProgram build_cfg(const TACProgram &tac_prog);
-
-/* Computes Dominators and Dominance Frontiers for a CFG function */
-void compute_dominators_and_frontiers(CFGFunc &cfg_func);
 
 } // namespace minigo
 

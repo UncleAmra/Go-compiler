@@ -63,9 +63,7 @@ const char *type_to_string(const TypeNode *t) {
     return buf;
 }
 
-/* ------------------------------------------------------------------ */
-/* AST dump (-dump-ast)                                                */
-/* ------------------------------------------------------------------ */
+/* AST dump (-dump-ast) */
 
 static void indent_by(FILE *out, int n) {
     for (int i = 0; i < n; i++) fputs("  ", out);

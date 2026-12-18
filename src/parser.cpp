@@ -6,9 +6,7 @@
  */
 #include "minigo/parser.h"
 
-/* ------------------------------------------------------------------ */
-/* Growable pointer arrays allocated in the arena                      */
-/* ------------------------------------------------------------------ */
+/* Growable pointer arrays allocated in the arena */
 
 typedef struct {
     void **items;
@@ -27,9 +25,7 @@ static void vec_push(Arena *a, Vec *v, void *item) {
     v->items[v->count++] = item;
 }
 
-/* ------------------------------------------------------------------ */
-/* Token helpers                                                       */
-/* ------------------------------------------------------------------ */
+/* Token helpers */
 
 static void advance(Parser *p) {
     p->current = p->peek;
@@ -97,18 +93,14 @@ void parser_init(Parser *p, const char *filename, const char *source, size_t len
     advance(p);
 }
 
-/* ------------------------------------------------------------------ */
-/* Forward declarations                                                */
-/* ------------------------------------------------------------------ */
+/* Forward declarations */
 
 static ASTExpr *parse_expression(Parser *p);
 static ASTStmt *parse_statement(Parser *p);
 static ASTStmt *parse_block(Parser *p);
 static TypeNode *parse_type(Parser *p);
 
-/* ------------------------------------------------------------------ */
-/* Types                                                               */
-/* ------------------------------------------------------------------ */
+/* Types */
 
 static TypeNode *parse_type(Parser *p) {
     SourcePos pos = p->current.pos;
@@ -143,10 +135,10 @@ static TypeNode *parse_struct_type(Parser *p, const char *name) {
     consume(p, TOKEN_STRUCT, "'struct'");
     consume(p, TOKEN_LBRACE, "'{' after 'struct'");
 
-    Vec fields = {0};
+    Vec fields = {};
     while (!p->had_error && !check(p, TOKEN_RBRACE) && !check(p, TOKEN_EOF)) {
         if (match(p, TOKEN_SEMICOLON)) continue;
-        Vec names = {0};
+        Vec names = {};
         do {
             Token t = consume(p, TOKEN_IDENT, "field name");
             if (p->had_error) break;
@@ -176,9 +168,7 @@ static TypeNode *parse_struct_type(Parser *p, const char *name) {
     return st;
 }
 
-/* ------------------------------------------------------------------ */
-/* Expressions                                                         */
-/* ------------------------------------------------------------------ */
+/* Expressions */
 
 static int binary_precedence(TokenType op) {
     switch (op) {
@@ -265,7 +255,7 @@ static char *decode_string(Parser *p, const Token *t, size_t *out_len) {
 static ASTExpr *parse_call_args(Parser *p, ASTExpr *callee) {
     ASTExpr *call = expr_new(p->arena, EXPR_CALL, callee->pos);
     call->call.callee = callee;
-    Vec args = {0};
+    Vec args = {};
     if (!check(p, TOKEN_RPAREN)) {
         do {
             if (check(p, TOKEN_RPAREN)) break; /* trailing comma */
@@ -388,16 +378,14 @@ static ASTExpr *parse_expression(Parser *p) {
 }
 
 static Vec parse_expression_list(Parser *p) {
-    Vec v = {0};
+    Vec v = {};
     do {
         vec_push(p->arena, &v, parse_expression(p));
     } while (!p->had_error && match(p, TOKEN_COMMA));
     return v;
 }
 
-/* ------------------------------------------------------------------ */
-/* Statements                                                          */
-/* ------------------------------------------------------------------ */
+/* Statements */
 
 static bool is_assign_op(TokenType t) {
     return t == TOKEN_ASSIGN || t == TOKEN_PLUS_ASSIGN || t == TOKEN_MINUS_ASSIGN ||
@@ -472,8 +460,8 @@ static ASTStmt *parse_simple_stmt(Parser *p) {
 static void parse_var_spec(Parser *p, VarSpec *v, bool is_const) {
     memset(v, 0, sizeof(*v));
     v->is_const = is_const;
-    Vec names = {0};
-    Vec poss = {0};
+    Vec names = {};
+    Vec poss = {};
     do {
         Token t = consume(p, TOKEN_IDENT, is_const ? "constant name" : "variable name");
         if (p->had_error) return;
@@ -559,7 +547,7 @@ static ASTStmt *parse_if(Parser *p) {
 
     if (init) {
         /* if init; cond {...}  ==>  { init; if cond {...} }  (init is scoped to the if) */
-        Vec v = {0};
+        Vec v = {};
         vec_push(p->arena, &v, init);
         vec_push(p->arena, &v, s);
         return make_block(p, pos, &v);
@@ -598,12 +586,10 @@ static ASTStmt *parse_for(Parser *p) {
 /* Parses one statement including its terminating ';'. May return NULL for an
  * empty statement. Declaration groups return a block-less list via `extra`. */
 static void parse_statement_into(Parser *p, Vec *out) {
-    SourcePos pos = p->current.pos;
-
     if (check(p, TOKEN_VAR) || check(p, TOKEN_CONST)) {
         bool is_const = check(p, TOKEN_CONST);
         advance(p);
-        Vec specs = {0};
+        Vec specs = {};
         parse_var_decl_group(p, is_const, &specs);
         for (size_t i = 0; i + 1 < specs.count; i += 2) {
             ASTStmt *s = stmt_new(p->arena, STMT_VAR_DECL, *(SourcePos *)specs.items[i + 1]);
@@ -618,7 +604,6 @@ static void parse_statement_into(Parser *p, Vec *out) {
         return;
     }
     vec_push(p->arena, out, parse_statement(p));
-    (void)pos;
 }
 
 static ASTStmt *parse_statement(Parser *p) {
@@ -667,7 +652,7 @@ static ASTStmt *parse_statement(Parser *p) {
 static ASTStmt *parse_block(Parser *p) {
     SourcePos pos = p->current.pos;
     consume(p, TOKEN_LBRACE, "'{'");
-    Vec stmts = {0};
+    Vec stmts = {};
     while (!p->had_error && !check(p, TOKEN_RBRACE) && !check(p, TOKEN_EOF)) {
         if (match(p, TOKEN_SEMICOLON)) continue;
         parse_statement_into(p, &stmts);
@@ -676,9 +661,7 @@ static ASTStmt *parse_block(Parser *p) {
     return make_block(p, pos, &stmts);
 }
 
-/* ------------------------------------------------------------------ */
-/* Top level                                                           */
-/* ------------------------------------------------------------------ */
+/* Top level */
 
 static ASTDecl *parse_func_decl(Parser *p) {
     SourcePos pos = p->current.pos;
@@ -687,7 +670,7 @@ static ASTDecl *parse_func_decl(Parser *p) {
     consume(p, TOKEN_LPAREN, "'(' after function name");
 
     /* Parameters: Go allows grouping, as in (a, b int, s string). */
-    Vec params = {0};
+    Vec params = {};
     size_t pending_from = 0;
     while (!p->had_error && !check(p, TOKEN_RPAREN)) {
         Token pt = consume(p, TOKEN_IDENT, "parameter name");
@@ -757,7 +740,7 @@ static ASTDecl *parse_type_spec(Parser *p) {
     return d;
 }
 
-static void parse_import_spec(Parser *p, ASTProgram *prog, Vec *imports) {
+static void parse_import_spec(Parser *p, Vec *imports) {
     Token t = consume(p, TOKEN_STRING_LIT, "import path string");
     if (p->had_error) return;
     ImportDecl *imp = (ImportDecl *)arena_alloc(p->arena, sizeof(ImportDecl));
@@ -765,7 +748,6 @@ static void parse_import_spec(Parser *p, ASTProgram *prog, Vec *imports) {
     imp->pos = t.pos;
     imp->used = false;
     vec_push(p->arena, imports, imp);
-    (void)prog;
 }
 
 ASTProgram *parser_parse_program(Parser *p) {
@@ -778,18 +760,18 @@ ASTProgram *parser_parse_program(Parser *p) {
     if (!p->had_error) prog->package_name = tok_str(p, &pkg);
     expect_stmt_end(p);
 
-    Vec imports = {0};
+    Vec imports = {};
     while (!p->had_error && check(p, TOKEN_IMPORT)) {
         advance(p);
         if (match(p, TOKEN_LPAREN)) {
             while (!p->had_error && !check(p, TOKEN_RPAREN) && !check(p, TOKEN_EOF)) {
                 if (match(p, TOKEN_SEMICOLON)) continue;
-                parse_import_spec(p, prog, &imports);
+                parse_import_spec(p, &imports);
                 expect_stmt_end(p);
             }
             consume(p, TOKEN_RPAREN, "')' after import list");
         } else {
-            parse_import_spec(p, prog, &imports);
+            parse_import_spec(p, &imports);
         }
         expect_stmt_end(p);
         while (match(p, TOKEN_SEMICOLON)) {}
@@ -798,7 +780,7 @@ ASTProgram *parser_parse_program(Parser *p) {
     prog->imports = (ImportDecl *)arena_alloc(p->arena, (imports.count ? imports.count : 1) * sizeof(ImportDecl));
     for (size_t i = 0; i < imports.count; i++) prog->imports[i] = *(ImportDecl *)imports.items[i];
 
-    Vec decls = {0};
+    Vec decls = {};
     while (!p->had_error && !check(p, TOKEN_EOF)) {
         if (match(p, TOKEN_SEMICOLON)) continue;
         if (check(p, TOKEN_FUNC)) {
@@ -820,7 +802,7 @@ ASTProgram *parser_parse_program(Parser *p) {
         } else if (check(p, TOKEN_VAR) || check(p, TOKEN_CONST)) {
             bool is_const = check(p, TOKEN_CONST);
             advance(p);
-            Vec specs = {0};
+            Vec specs = {};
             parse_var_decl_group(p, is_const, &specs);
             for (size_t i = 0; i + 1 < specs.count; i += 2) {
                 ASTDecl *d = (ASTDecl *)arena_alloc(p->arena, sizeof(ASTDecl));
